@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "88281940418",
+    "project_id": "wesal-ff549",
+    "storage_bucket": "wesal-ff549.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:88281940418:android:09cc7d6eff5f30b85f965b",
+        "android_client_info": {
+          "package_name": "com.wesal.messaging.wesalff549"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "88281940418-ndfv04lot68675tjao8jmk26efo4c88k.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.wesal.messaging.wesalff549",
+            "certificate_hash": "27ffa6f36c4abe5619e56b7456e4dfa37264f045"
+          }
+        },
+        {
+          "client_id": "88281940418-s96d4im4tfvbt0am8tgjr333ohu6q3eu.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyB8U4_7wcSiGieT76iHnYqwMaMRSKsnq_E"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "88281940418-s96d4im4tfvbt0am8tgjr333ohu6q3eu.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

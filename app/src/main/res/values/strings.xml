@@ -1,0 +1,34 @@
+<resources>
+    <string name="app_name">وصال</string>
+    <string name="app_tagline">مراسلة ومكالمات فورية وآمنة</string>
+    <string name="sign_in_with_google">تسجيل الدخول بحساب Google</string>
+    <string name="signing_in">جارٍ تسجيل الدخول…</string>
+    <string name="continue_as_guest">الدخول كضيف (وضع محلي)</string>
+    <string name="tab_chats">الدردشات</string>
+    <string name="tab_status">التحديثات</string>
+    <string name="tab_communities">المجتمعات</string>
+    <string name="tab_calls">المكالمات</string>
+    <string name="tab_settings">الإعدادات</string>
+    <string name="search_chats_hint">ابحث في الدردشات، القنوات، والرسائل…</string>
+    <string name="search_contacts_hint">ابحث بالاسم أو اسم المستخدم…</string>
+    <string name="filter_all">الكل</string>
+    <string name="filter_unread">غير مقروءة</string>
+    <string name="filter_pinned">المفضلة</string>
+    <string name="filter_groups">المجموعات</string>
+    <string name="filter_archived">المؤرشفة</string>
+    <string name="new_chat">محادثة جديدة</string>
+    <string name="new_group">مجموعة جديدة</string>
+    <string name="type_message_hint">رسالة…</string>
+    <string name="empty_chats_title">ابدأ أول محادثة لك</string>
+    <string name="empty_chats_subtitle">انقر على زر المحادثة الجديدة لاكتشاف الأصدقاء أو إنشاء مجموعة أو قناة</string>
+    <string name="empty_messages_title">لا توجد رسائل بعد</string>
+    <string name="empty_messages_subtitle">أرسل تحية، صورة، فيديو، استطلاعاً، أو رسالة صوتية</string>
+    <string name="empty_status_title">لا توجد تحديثات نشطة</string>
+    <string name="sign_out">تسجيل الخروج</string>
+    <string name="share_app_apk_title">مشاركة التطبيق (ملف APK)</string>
+    <string name="share_app_apk_subtitle">إرسال ملف التثبيت مباشرة عبر البلوتوث أو واتساب أو تلجرام وغيرها</string>
+    <string name="share_app_apk_short">مشاركة التطبيق (APK)</string>
+    <string name="share_app_apk_chooser_title">مشاركة ملف تطبيق %1$s (APK)</string>
+    <string name="share_app_apk_preparing">جارٍ تجهيز ملف التطبيق للمشاركة…</string>
+    <string name="share_app_apk_failed">تعذر تجهيز ملف التطبيق للمشاركة</string>
+</resources>

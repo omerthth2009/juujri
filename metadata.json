@@ -1,0 +1,6 @@
+{
+  "name": "وصال",
+  "description": "تطبيق مراسلة فورية متكامل بأسلوب واتساب يدعم الدردشات الفردية والجماعية، الوسائط، الرسائل الصوتية، الحالات، والمكالمات عبر Firebase.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,5 @@
+Debug Provider Secret: 172254ff-b851-49ae-a0bc-0b48680d696f
+Source: app/src/debug/java/com/example/data/ai/AppCheckProviderInstaller.kt (REGISTERED_DEBUG_TOKEN, imported from repository; pre-populated into SharedPreferences "com.google.firebase.appcheck.debug.store.${FirebaseApp.getInstance().persistenceKey}" under key "com.google.firebase.appcheck.debug.DEBUG_SECRET" by AppCheckInit.kt when FIREBASE_APPCHECK_DEBUG_TOKEN Intent extra is absent)
+
+App Check JWT Token: NOT AVAILABLE IN WORKSPACE ARTIFACTS
+Reason: The signed App Check JWT returned by FirebaseAppCheck.getInstance().getToken(false) is obtained only at runtime from Firebase App Check servers and cached on the Android device in SharedPreferences ("com.google.firebase.appcheck.store.${FirebaseApp.getInstance().persistenceKey}" under /data/data/com.wesal.messaging.wesalff549/shared_prefs/). It is not stored or generated in workspace source, config, or build artifacts.

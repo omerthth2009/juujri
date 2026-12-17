@@ -1,0 +1,7 @@
+project_id = "fdljfaohfwlqdcroxpen"
+
+[functions.media-gate]
+verify_jwt = false
+
+[functions.turn-ice]
+verify_jwt = false

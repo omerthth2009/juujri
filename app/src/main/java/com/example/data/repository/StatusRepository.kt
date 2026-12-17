@@ -1,0 +1,595 @@
+package com.example.data.repository
+
+import android.content.Context
+import android.util.Log
+import com.example.data.firestore.FirestoreProvider
+import com.example.data.firestore.OperationType
+import com.example.data.firestore.handleFirestoreError
+import com.example.data.firestore.observeSnapshotsOnBackground
+import com.example.data.firestore.isPermissionDeniedFirestoreError
+import com.example.data.firestore.shareWhileSubscribedResult
+import com.example.data.firestore.unwrapResultFlow
+import com.example.data.media.SupabaseStorageRepository
+import com.example.data.model.StatusBackgroundPreset
+import com.example.data.model.StatusItem
+import com.example.data.model.StatusType
+import com.example.data.model.StoryPrivacy
+import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.retryWhen
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Date
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
+
+open class StatusRepository(
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth = Firebase.auth,
+    private val storageRepository: SupabaseStorageRepository = SupabaseStorageRepository.getInstance(),
+) {
+    constructor(context: Context) : this(
+        FirestoreProvider.getInstance(context)
+    )
+
+    private val repoCacheScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile
+    private var cachedSessionUid: String? = null
+    private val sharedActiveStatusesFlows = ConcurrentHashMap<String, SharedFlow<Result<List<StatusItem>>>>()
+
+    private fun ensureCacheScopeForUid(uid: String) {
+        if (uid.isBlank()) return
+        if (cachedSessionUid != uid) {
+            synchronized(this) {
+                if (cachedSessionUid != uid) {
+                    clearSessionCaches()
+                    cachedSessionUid = uid
+                }
+            }
+        }
+    }
+
+    fun clearSessionCaches() {
+        cachedSessionUid = null
+        sharedActiveStatusesFlows.clear()
+        repoCacheScope.coroutineContext.cancelChildren()
+    }
+
+    @Volatile
+    private var estimatedServerClockOffsetMs: Long = 0L
+    private val clockLock = Any()
+
+    open fun estimatedServerNowMillis(): Long = estimatedServerNowMs()
+
+    private fun estimatedServerNowMs(): Long {
+        val deviceNow = System.currentTimeMillis()
+        val offset = estimatedServerClockOffsetMs
+        return if (offset > 0L) deviceNow + offset else deviceNow
+    }
+
+    private fun recordServerTimestampsFromSnapshot(docs: List<DocumentSnapshot>, isFromCache: Boolean) {
+        if (isFromCache) return
+        val deviceNow = System.currentTimeMillis()
+        var maxOffset = 0L
+        docs.forEach { doc ->
+            if (doc.metadata.hasPendingWrites()) return@forEach
+            val createdMs = doc.getTimestamp("createdAt")?.toDate()?.time ?: 0L
+            val editedMs = doc.getTimestamp("editedAt")?.toDate()?.time ?: 0L
+            val newestServerMs = maxOf(createdMs, editedMs)
+            val observedPositiveOffset = newestServerMs - deviceNow
+            if (observedPositiveOffset > 2_000L && observedPositiveOffset > maxOffset) {
+                maxOffset = observedPositiveOffset
+            }
+        }
+        if (maxOffset > 2_000L) {
+            synchronized(clockLock) {
+                if (maxOffset > estimatedServerClockOffsetMs) {
+                    estimatedServerClockOffsetMs = maxOffset
+                }
+            }
+        }
+    }
+
+    private fun requireUserId(): String =
+        auth.currentUser?.uid ?: throw IllegalStateException("يجب تسجيل الدخول بحساب Google أولاً.")
+
+    open fun observeActiveStatuses(uid: String): Flow<List<StatusItem>> {
+        if (uid.isBlank()) return flowOf(emptyList())
+        ensureCacheScopeForUid(uid)
+        val shared = sharedActiveStatusesFlows.computeIfAbsent(uid) {
+            var skewStepBufferMs = 60_000L
+            val audienceFlow = flow {
+                val queryCutoffMs = estimatedServerNowMs() + skewStepBufferMs
+                emitAll(
+                    db.collection("statuses")
+                        .whereEqualTo("active", true)
+                        .whereArrayContains("audienceUids", uid)
+                        .whereGreaterThan("expiresAt", Timestamp(Date(queryCutoffMs)))
+                        .observeSnapshotsOnBackground { snapshot ->
+                            recordServerTimestampsFromSnapshot(snapshot.documents, snapshot.metadata.isFromCache)
+                            snapshot.toObjects(
+                                StatusItem::class.java,
+                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                            )
+                        }
+                )
+            }.retryWhen { cause, attempt ->
+                if (isPermissionDeniedFirestoreError(cause) && attempt < 4) {
+                    val nextBump = when (attempt.toInt()) {
+                        0 -> 5 * 60_000L
+                        1 -> 60 * 60_000L
+                        2 -> 6 * 60 * 60_000L
+                        else -> 24 * 60 * 60_000L
+                    }
+                    skewStepBufferMs = maxOf(skewStepBufferMs, nextBump)
+                    synchronized(clockLock) {
+                        if (nextBump > estimatedServerClockOffsetMs) {
+                            estimatedServerClockOffsetMs = nextBump
+                        }
+                    }
+                    Log.w("StatusRepository", "Retrying statuses audience query with +${skewStepBufferMs}ms clock buffer")
+                    delay(150L)
+                    true
+                } else {
+                    false
+                }
+            }.catch { error ->
+                if (isPermissionDeniedFirestoreError(error)) {
+                    Log.w("StatusRepository", "Audience status listener blocked by permission/clock skew; falling back to own active statuses")
+                    emit(emptyList())
+                } else {
+                    throw error
+                }
+            }
+
+            val ownActiveFlow = db.collection("statuses")
+                .whereEqualTo("active", true)
+                .whereEqualTo("authorId", uid)
+                .observeSnapshotsOnBackground { snapshot ->
+                    recordServerTimestampsFromSnapshot(snapshot.documents, snapshot.metadata.isFromCache)
+                    snapshot.toObjects(
+                        StatusItem::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+
+            combine(audienceFlow, ownActiveFlow) { audienceItems, ownItems ->
+                val now = Timestamp(Date(estimatedServerNowMs()))
+                val merged = LinkedHashMap<String, StatusItem>()
+                (audienceItems + ownItems).forEach { item ->
+                    if (item.id.isNotBlank()) {
+                        merged[item.id] = item
+                    }
+                }
+                merged.values
+                    .filter { item ->
+                        !item.archived &&
+                            (item.expiresAt == null || item.expiresAt > now) &&
+                            (item.authorId == uid || (uid in item.audienceUids && uid !in item.excludedViewerIds))
+                    }
+                    .sortedBy { it.createdAt ?: Timestamp(0, 0) }
+            }.catch { error ->
+                if (auth.currentUser?.uid == uid) {
+                    handleFirestoreError(error, OperationType.LIST, "statuses")
+                }
+                throw error
+            }.shareWhileSubscribedResult(
+                scope = repoCacheScope,
+                onErrorEvict = { sharedActiveStatusesFlows.remove(uid) },
+            )
+        }
+        return shared.unwrapResultFlow()
+    }
+
+    open fun observeMyStoryArchive(uid: String): Flow<List<StatusItem>> {
+        if (uid.isBlank()) return kotlinx.coroutines.flow.flowOf(emptyList())
+        return db.collection("statuses")
+            .whereEqualTo("authorId", uid)
+            .observeSnapshotsOnBackground { snapshot ->
+                snapshot.toObjects(
+                    StatusItem::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ).sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+            }
+            .catch { error ->
+                if (auth.currentUser?.uid == uid) {
+                    handleFirestoreError(error, OperationType.LIST, "statuses/archive")
+                }
+                throw error
+            }
+    }
+
+    suspend fun postStatusFromFile(
+        authorName: String,
+        type: StatusType,
+        mediaFile: File,
+        caption: String = "",
+        thumbnailBase64: String? = null,
+        privacyMode: StoryPrivacy = StoryPrivacy.CONTACTS,
+        contactIds: Set<String> = emptySet(),
+        blockedIds: Set<String> = emptySet(),
+        allowedViewerIds: List<String> = emptyList(),
+        excludedViewerIds: List<String> = emptyList(),
+        durationHours: Int = 24,
+        operationId: String? = null,
+        onProgress: (Float) -> Unit = {},
+    ): Result<Unit> {
+        if (!mediaFile.exists() || mediaFile.length() <= 0L) {
+            return Result.failure(IllegalArgumentException("تعذر قراءة ملف الوسائط"))
+        }
+        val cleanCaption = caption.trim().take(300)
+        var uploadedStoragePath: String? = null
+        return try {
+            val uid = requireUserId()
+            val docRef = db.collection("statuses").document()
+            val statusId = docRef.id
+            val ext = if (type == StatusType.VIDEO) "mp4" else "jpg"
+            val mime = if (type == StatusType.VIDEO) "video/mp4" else "image/jpeg"
+            val storagePath = "statuses/$uid/items/$statusId.$ext"
+
+            onProgress(0.02f)
+            val uploadResult = storageRepository.uploadFile(
+                storagePath = storagePath,
+                file = mediaFile,
+                contentType = mime,
+                operationId = operationId ?: "status_$statusId",
+                onProgress = { uploaded, total ->
+                    if (total > 0L) {
+                        onProgress((uploaded.toFloat() / total.toFloat()).coerceIn(0.02f, 0.98f))
+                    }
+                },
+            ).getOrThrow()
+
+            val mediaUrl = uploadResult.mediaUrl
+            uploadedStoragePath = uploadResult.storagePath
+            onProgress(1f)
+
+            val colorIdx = (abs(uid.hashCode()) % 16).toLong()
+            val hours = durationHours.coerceIn(1, 72)
+            val expiresAt = Timestamp(Date(estimatedServerNowMs() + hours * 60L * 60 * 1000))
+            val audienceUids = computeAudienceUids(
+                authorUid = uid,
+                privacyMode = privacyMode,
+                contactIds = contactIds,
+                blockedIds = blockedIds,
+                allowedViewerIds = allowedViewerIds,
+                excludedViewerIds = excludedViewerIds,
+            )
+
+            val payload = mapOf(
+                "authorId" to uid,
+                "authorName" to authorName.ifBlank { "مستخدم وصال" }.take(60),
+                "authorColorIndex" to colorIdx,
+                "type" to type.name,
+                "caption" to cleanCaption,
+                "mediaUrl" to mediaUrl,
+                "storagePath" to uploadedStoragePath,
+                "thumbnailBase64" to thumbnailBase64?.takeIf { it.isNotBlank() },
+                "privacyMode" to privacyMode.name,
+                "audienceUids" to audienceUids,
+                "allowedViewerIds" to allowedViewerIds.distinct().take(200),
+                "excludedViewerIds" to excludedViewerIds.distinct().take(200),
+                "reactions" to emptyMap<String, String>(),
+                "viewerIds" to listOf(uid),
+                "active" to true,
+                "archived" to false,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "expiresAt" to expiresAt,
+            ).filterValues { it != null }
+
+            docRef.set(payload).await()
+            runCatching { mediaFile.delete() }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            uploadedStoragePath?.let { orphanPath ->
+                withContext(NonCancellable) {
+                    runCatching { storageRepository.deleteObject(orphanPath) }
+                }
+            }
+            throw e
+        } catch (e: Exception) {
+            uploadedStoragePath?.let { orphanPath ->
+                withContext(NonCancellable) {
+                    runCatching { storageRepository.deleteObject(orphanPath) }
+                }
+            }
+            handleFirestoreError(e, OperationType.CREATE, "statuses")
+            Result.failure(e)
+        }
+    }
+
+    fun cancelStatusUpload(operationId: String) {
+        storageRepository.cancelTransfer(operationId)
+    }
+
+    suspend fun postTextStatus(
+        authorName: String,
+        text: String,
+        backgroundPreset: String = StatusBackgroundPreset.EMERALD.id,
+        privacyMode: StoryPrivacy = StoryPrivacy.CONTACTS,
+        contactIds: Set<String> = emptySet(),
+        blockedIds: Set<String> = emptySet(),
+        allowedViewerIds: List<String> = emptyList(),
+        excludedViewerIds: List<String> = emptyList(),
+        durationHours: Int = 24,
+    ): Result<Unit> {
+        val cleanText = text.trim().take(300)
+        if (cleanText.isEmpty()) {
+            return Result.failure(IllegalArgumentException("يرجى كتابة نص الحالة أولاً"))
+        }
+        return try {
+            val uid = requireUserId()
+            val colorIdx = (abs(uid.hashCode()) % 16).toLong()
+            val hours = durationHours.coerceIn(1, 72)
+            val expiresAt = Timestamp(Date(estimatedServerNowMs() + hours * 60L * 60 * 1000))
+            val docRef = db.collection("statuses").document()
+            val audienceUids = computeAudienceUids(
+                authorUid = uid,
+                privacyMode = privacyMode,
+                contactIds = contactIds,
+                blockedIds = blockedIds,
+                allowedViewerIds = allowedViewerIds,
+                excludedViewerIds = excludedViewerIds,
+            )
+            val validPreset = StatusBackgroundPreset.fromId(backgroundPreset).id
+            val payload = mapOf(
+                "authorId" to uid,
+                "authorName" to authorName.ifBlank { "مستخدم وصال" }.take(60),
+                "authorColorIndex" to colorIdx,
+                "type" to StatusType.TEXT.name,
+                "caption" to cleanText,
+                "backgroundPreset" to validPreset,
+                "privacyMode" to privacyMode.name,
+                "audienceUids" to audienceUids,
+                "allowedViewerIds" to allowedViewerIds.distinct().take(200),
+                "excludedViewerIds" to excludedViewerIds.distinct().take(200),
+                "reactions" to emptyMap<String, String>(),
+                "viewerIds" to listOf(uid),
+                "active" to true,
+                "archived" to false,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "expiresAt" to expiresAt,
+            )
+            docRef.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "statuses")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun postStatus(
+        authorName: String,
+        type: StatusType,
+        caption: String = "",
+        mediaBase64: String,
+        thumbnailBase64: String? = null,
+        privacyMode: StoryPrivacy = StoryPrivacy.CONTACTS,
+        contactIds: Set<String> = emptySet(),
+        blockedIds: Set<String> = emptySet(),
+        allowedViewerIds: List<String> = emptyList(),
+        excludedViewerIds: List<String> = emptyList(),
+        durationHours: Int = 24,
+    ): Result<Unit> {
+        val cleanCaption = caption.trim().take(300)
+        if (mediaBase64.isBlank()) {
+            return Result.failure(IllegalArgumentException("يرجى اختيار صورة أو مقطع فيديو للقصة"))
+        }
+        if (mediaBase64.length > 600_000) {
+            return Result.failure(IllegalArgumentException("حجم الوسائط يتجاوز الحد المسموح"))
+        }
+        return try {
+            val uid = requireUserId()
+            val colorIdx = (abs(uid.hashCode()) % 16).toLong()
+            val hours = durationHours.coerceIn(1, 72)
+            val expiresAt = Timestamp(Date(estimatedServerNowMs() + hours * 60L * 60 * 1000))
+            val docRef = db.collection("statuses").document()
+            val audienceUids = computeAudienceUids(
+                authorUid = uid,
+                privacyMode = privacyMode,
+                contactIds = contactIds,
+                blockedIds = blockedIds,
+                allowedViewerIds = allowedViewerIds,
+                excludedViewerIds = excludedViewerIds,
+            )
+            val payload = mapOf(
+                "authorId" to uid,
+                "authorName" to authorName.ifBlank { "مستخدم وصال" }.take(60),
+                "authorColorIndex" to colorIdx,
+                "type" to type.name,
+                "caption" to cleanCaption,
+                "mediaBase64" to mediaBase64,
+                "thumbnailBase64" to thumbnailBase64?.takeIf { it.isNotBlank() },
+                "privacyMode" to privacyMode.name,
+                "audienceUids" to audienceUids,
+                "allowedViewerIds" to allowedViewerIds.distinct().take(200),
+                "excludedViewerIds" to excludedViewerIds.distinct().take(200),
+                "reactions" to emptyMap<String, String>(),
+                "viewerIds" to listOf(uid),
+                "active" to true,
+                "archived" to false,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "expiresAt" to expiresAt,
+            ).filterValues { it != null }
+
+            docRef.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "statuses")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun markStatusViewed(statusId: String): Result<Unit> {
+        return try {
+            val uid = requireUserId()
+            db.collection("statuses").document(statusId)
+                .update("viewerIds", FieldValue.arrayUnion(uid))
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "statuses/$statusId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleStoryReaction(
+        statusId: String,
+        currentReactions: Map<String, String>,
+        emoji: String,
+    ): Result<Unit> {
+        return try {
+            val uid = requireUserId()
+            val value: Any = if (currentReactions[uid] == emoji) FieldValue.delete() else emoji.take(16)
+            db.collection("statuses").document(statusId)
+                .update("reactions.$uid", value)
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "statuses/$statusId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateStoryMetadata(
+        statusId: String,
+        caption: String,
+        privacyMode: StoryPrivacy,
+        allowedViewerIds: List<String>,
+        excludedViewerIds: List<String>,
+        archived: Boolean,
+        contactIds: Set<String> = emptySet(),
+        blockedIds: Set<String> = emptySet(),
+    ): Result<Unit> {
+        return try {
+            val uid = requireUserId()
+            val audienceUids = computeAudienceUids(
+                authorUid = uid,
+                privacyMode = privacyMode,
+                contactIds = contactIds,
+                blockedIds = blockedIds,
+                allowedViewerIds = allowedViewerIds,
+                excludedViewerIds = excludedViewerIds,
+            )
+            db.collection("statuses").document(statusId).update(
+                mapOf(
+                    "caption" to caption.trim().take(300),
+                    "privacyMode" to privacyMode.name,
+                    "audienceUids" to audienceUids,
+                    "allowedViewerIds" to allowedViewerIds.distinct().take(200),
+                    "excludedViewerIds" to excludedViewerIds.distinct().take(200),
+                    "archived" to archived,
+                    "active" to !archived,
+                    "editedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "statuses/$statusId")
+            Result.failure(e)
+        }
+    }
+
+    open suspend fun syncActiveStoriesAudience(
+        contactIds: Set<String>,
+        blockedIds: Set<String> = emptySet(),
+    ) {
+        val uid = auth.currentUser?.uid ?: return
+        runCatching {
+            val docs = db.collection("statuses")
+                .whereEqualTo("authorId", uid)
+                .whereEqualTo("active", true)
+                .get()
+                .await()
+            if (docs.isEmpty) return
+            val batch = db.batch()
+            var updatedAny = false
+            docs.documents.forEach { snap ->
+                val item = snap.toObject(StatusItem::class.java) ?: return@forEach
+                val nextAudience = computeAudienceUids(
+                    authorUid = uid,
+                    privacyMode = item.resolvedPrivacy(),
+                    contactIds = contactIds,
+                    blockedIds = blockedIds,
+                    allowedViewerIds = item.allowedViewerIds,
+                    excludedViewerIds = item.excludedViewerIds,
+                )
+                if (nextAudience != item.audienceUids) {
+                    batch.update(snap.reference, "audienceUids", nextAudience)
+                    updatedAny = true
+                }
+            }
+            if (updatedAny) batch.commit().await()
+        }
+    }
+
+    suspend fun deleteStatus(statusId: String): Result<Unit> {
+        return try {
+            requireUserId()
+            val docRef = db.collection("statuses").document(statusId)
+            val storagePath = runCatching { docRef.get().await().getString("storagePath") }.getOrNull()
+            if (!storagePath.isNullOrBlank()) {
+                runCatching { storageRepository.deleteObject(storagePath) }
+            }
+            docRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "statuses/$statusId")
+            Result.failure(e)
+        }
+    }
+
+    companion object {
+        fun computeAudienceUids(
+            authorUid: String,
+            privacyMode: StoryPrivacy,
+            contactIds: Set<String>,
+            blockedIds: Set<String>,
+            allowedViewerIds: List<String>,
+            excludedViewerIds: List<String>,
+        ): List<String> {
+            val excluded = excludedViewerIds.toSet() + blockedIds
+            val permitted = when (privacyMode) {
+                StoryPrivacy.EVERYONE -> contactIds - blockedIds
+                StoryPrivacy.CONTACTS -> contactIds - excluded
+                StoryPrivacy.EXCLUDE -> contactIds - excluded
+                StoryPrivacy.CUSTOM -> allowedViewerIds.toSet() - blockedIds
+            }
+            return (listOf(authorUid) + permitted.filter { it.isNotBlank() && it != authorUid })
+                .distinct()
+                .take(200)
+        }
+    }
+}
