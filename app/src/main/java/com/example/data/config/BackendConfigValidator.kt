@@ -68,12 +68,7 @@ object BackendConfigValidator {
         }.getOrNull()
 
         val webClientId = runCatching {
-            val resId = appContext.resources.getIdentifier(
-                "default_web_client_id",
-                "string",
-                appContext.packageName,
-            )
-            if (resId != 0) appContext.getString(resId).trim() else null
+            appContext.getString(R.string.default_web_client_id).trim().takeIf { it.isNotEmpty() }
         }.getOrNull()
 
         return BackendConfigSnapshot(

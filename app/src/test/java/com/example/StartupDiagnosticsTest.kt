@@ -25,7 +25,7 @@ import com.example.data.firestore.FirestoreProvider
 import com.example.data.preferences.ThemePreferencesRepository
 import com.example.lifecycle.WesalActivityLifecycleLogger
 import com.example.lifecycle.WesalCrashlytics
-import com.example.ui.screens.MainAppNavHost
+import com.example.ui.navigation.MainAppNavHost
 import com.example.ui.theme.WesalTheme
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp

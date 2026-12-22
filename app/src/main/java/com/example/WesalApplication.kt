@@ -9,16 +9,16 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import coil.request.CachePolicy
+import com.example.core.storage.WesalStoragePaths
+import com.example.data.ai.ensureAppCheckConfigured
 import com.example.data.config.BackendConfigValidator
 import com.example.data.firestore.FirestoreProvider
 import com.example.data.media.MediaCompressor
+import com.example.data.network.WesalHttpClients
 import com.example.lifecycle.ErrorDomain
 import com.example.lifecycle.WesalActivityLifecycleLogger
 import com.example.lifecycle.WesalCrashlytics
 import com.example.performance.WesalMemoryProfile
-import com.example.ui.components.isWesalRobolectricRuntime
-import app.rive.runtime.kotlin.core.Rive
-import java.io.File
 import java.util.concurrent.Executors
 
 class WesalApplication : Application(), ImageLoaderFactory {
@@ -28,10 +28,8 @@ class WesalApplication : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
-        if (!isWesalRobolectricRuntime()) {
-            runCatching { Rive.init(this) }
-        }
         WesalCrashlytics.initialize(this)
+        ensureAppCheckConfigured(this)
         val memProfile = WesalMemoryProfile.resolve(this)
         MediaCompressor.configureBitmapCacheForTier(
             maxKb = memProfile.mediaBitmapCacheKb,
@@ -61,6 +59,9 @@ class WesalApplication : Application(), ImageLoaderFactory {
                     }
                     runCatching {
                         ProfileInstaller.writeProfile(this@WesalApplication)
+                    }
+                    runCatching {
+                        WesalStoragePaths.pruneTransientMediaCaches(this@WesalApplication)
                     }
                 } finally {
                     executor.shutdown()
@@ -111,12 +112,13 @@ class WesalApplication : Application(), ImageLoaderFactory {
             }
             .diskCache {
                 DiskCache.Builder()
-                    .directory(File(cacheDir, "wesal_image_cache"))
+                    .directory(WesalStoragePaths.imageCacheDir(this))
                     .maxSizeBytes(memProfile.coilDiskCacheBytes)
                     .build()
             }
             .allowRgb565(memProfile.coilAllowRgb565)
             .bitmapFactoryMaxParallelism(memProfile.coilDecodeParallelism)
+            .okHttpClient { WesalHttpClients.imageLoaderClient(BuildConfig.SUPABASE_URL) }
             .memoryCachePolicy(CachePolicy.ENABLED)
             .diskCachePolicy(CachePolicy.ENABLED)
             .respectCacheHeaders(false)

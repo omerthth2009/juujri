@@ -33,10 +33,10 @@ NODE_PATH=/usr/local/lib/node_modules node --check firestore.test.js
 
 ## 2. Google Sign-In & Debug Keystore Note (Important for Buyers/Developers)
 
-- `app/google-services.json` currently registers the legacy debug SHA-1 `55:5F:DB:BF:BA:A7:A9:94:7F:04:2A:92:73:DA:4A:EB:F8:C6:2D:C4`, whereas the active container `debug.keystore` (`debug.keystore.base64`) has:
-  - **SHA-1:** `4C:A9:AB:68:C8:D8:9B:62:B7:10:77:16:0C:60:F5:2F:C2:EA:D8:77`
-  - **SHA-256:** `A9:8B:34:BB:91:6F:0E:9C:86:E3:64:37:7A:64:D3:B1:F7:12:C1:50:70:FA:2B:14:F1:67:19:E4:34:91:0F:34`
-- `:app:validateBackendConfig` intentionally emits a warning when the active debug SHA-1 differs from `app/google-services.json` until added in Firebase Console (`wesal-ff549` -> `com.wesal.messaging.wesalff549`). If Google Sign-In throws `DEVELOPER_ERROR` (code 10) on a developer build, register the active debug keystore SHA-1/SHA-256 (or the buyer's upload/Play App Signing certificate fingerprints) in Firebase Console and re-download `app/google-services.json`.
+- `app/google-services.json` registers the active debug keystore (`debug.keystore` / `debug.keystore.base64`) for `com.wesal.messaging.wesalff549`:
+  - **SHA-1:** `F4:8B:F1:37:EE:C1:35:EF:73:80:93:73:93:50:51:D7:FC:13:27:71` (`f48bf137eec135ef73809373935051d7fc132771`)
+  - **SHA-256:** `04:28:36:A4:DD:A1:38:80:C3:B7:B8:B3:83:F8:B2:ED:78:AE:BC:D9:5A:39:71:64:CF:CF:7F:5A:5C:D5:B1:FC`
+- `:app:validateBackendConfig` fails the build if the active debug keystore SHA-1 is missing from `app/google-services.json` (`oauth_client[client_type=1]` for `com.wesal.messaging.wesalff549`). If Google Sign-In throws `DEVELOPER_ERROR` (code 10) on a buyer or CI build using a different certificate, register that certificate's SHA-1/SHA-256 in Firebase Console (`wesal-ff549` -> `com.wesal.messaging.wesalff549`) and re-download `app/google-services.json`.
 
 ---
 
@@ -58,9 +58,25 @@ NODE_PATH=/usr/local/lib/node_modules node --check firestore.test.js
 
 ## 4. Documentation Index
 
+### Buyer & Release Handover (Phase 3)
+- `BUYER_SETUP_GUIDE.md` — Master ownership transfer & fresh-backend setup guide
+- `FIREBASE_BUYER_SETUP.md` — Firebase project, Google OAuth, SHA fingerprints, Functions & App Check setup
+- `SUPABASE_BUYER_SETUP.md` — Supabase buckets, private secrets, Edge Functions & TURN setup
+- `RELEASE_SIGNING_GUIDE.md` — Upload keystore generation, CI env vars, Play App Signing & R8 guide
+- `SECURITY_DEPLOYMENT_GUIDE.md` — Production security checklist & actual TLS (non-E2EE) disclosure
+- `BACKEND_HANDOVER_CHECKLIST.md` — Sign-off checklist for buyer transfer & two-device QA
+- `backend-config.example.properties` — Clean non-secret client config template
+
+### Engineering & Architecture (Phases 1–2)
 - `ARCHITECTURE.md` — Layered MVVM architecture, modular packages, listeners, Outbox & WebRTC flows
 - `PROJECT_STRUCTURE.md` — Directory-by-directory map of the codebase
+- `DATABASE_ARCHITECTURE.md` — Firebase vs Supabase split, Firestore cache vs Room evaluation, username policy
+- `MESSAGING_LIFECYCLE.md` — 7-state monotonic delivery machine, retries, dedupe & TLS model
+- `NOTIFICATION_ARCHITECTURE.md` — FCM lifecycle, channels, lock-screen privacy & cross-account protection
+- `CALLS_ARCHITECTURE.md` — WebRTC signaling, `turn-ice`, audio/Bluetooth routing & cleanup
 - `ENGINEERING_AUDIT.md` — Forensic audit findings and completed remediations
 - `PERFORMANCE_REPORT.md` — Scoped listener, lazy observer, startup sync, and LazyColumn optimizations
 - `ANDROID_COMPATIBILITY.md` — API 24–36 compatibility fixes, Photo Picker, PiP, and RTL layout guarantees
 - `SECURITY_AUDIT.md` — Client PII/intent/receiver hardening & verified Firestore/Supabase rules
+- `SUPABASE_SETUP.md` — Current test project (`fdljfaohfwlqdcroxpen`) reference & verification
+

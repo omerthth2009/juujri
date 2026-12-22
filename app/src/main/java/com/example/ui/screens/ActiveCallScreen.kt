@@ -6,14 +6,23 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -71,7 +80,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.currentStateAsState
 import com.example.data.model.CallStatus
 import com.example.data.model.CallType
 import com.example.data.model.UiState
@@ -83,8 +95,11 @@ import com.example.ui.components.AuroraGlassBackground
 import com.example.ui.components.FrostedGlassSurface
 import com.example.ui.components.WesalAvatar
 import com.example.ui.components.formatDurationSeconds
+import com.example.ui.components.wesalPressScale
 import com.example.ui.theme.LocalWesalColors
+import com.example.ui.theme.LocalWesalReducedMotion
 import com.example.ui.theme.WesalDimens
+import com.example.ui.theme.WesalMotion
 import com.example.ui.viewmodel.ActiveCallViewModel
 import kotlinx.coroutines.delay
 import org.webrtc.EglBase
@@ -263,25 +278,43 @@ fun ActiveCallScreen(
         }
     }
 
-    val pulseTransition = rememberInfiniteTransition(label = "voiceCallRingPulse")
-    val ringScale by pulseTransition.animateFloat(
-        initialValue = 1.0f,
-        targetValue = 1.32f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1500, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "ringScale",
-    )
-    val ringAlpha by pulseTransition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1500, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "ringAlpha",
-    )
+    val eglCtx = viewModel.eglContext
+    val showRemoteVideo = isVideoCall && remoteVideoTrack != null && eglCtx != null && !isTerminal
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val reducedMotion = LocalWesalReducedMotion.current
+    val shouldAnimateRingPulse = !isTerminal &&
+        !showRemoteVideo &&
+        !isInPipMode &&
+        !reducedMotion &&
+        lifecycleState.isAtLeast(Lifecycle.State.STARTED) &&
+        (status == CallStatus.RINGING || status == CallStatus.INITIATING || status == CallStatus.CONNECTING)
+
+    val ringScaleState: androidx.compose.runtime.State<Float>
+    val ringAlphaState: androidx.compose.runtime.State<Float>
+    if (shouldAnimateRingPulse) {
+        val pulseTransition = rememberInfiniteTransition(label = "voiceCallRingPulse")
+        ringScaleState = pulseTransition.animateFloat(
+            initialValue = 1.0f,
+            targetValue = 1.32f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1500, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "ringScale",
+        )
+        ringAlphaState = pulseTransition.animateFloat(
+            initialValue = 0.45f,
+            targetValue = 0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1500, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "ringAlpha",
+        )
+    } else {
+        ringScaleState = remember { androidx.compose.runtime.mutableStateOf(1f) }
+        ringAlphaState = remember { androidx.compose.runtime.mutableStateOf(0f) }
+    }
 
     val statusText = when {
         callState is UiState.Error -> "تعذر تحميل المكالمة"
@@ -300,9 +333,6 @@ fun ActiveCallScreen(
             if (isVideoCall) "مكالمة فيديو واردة…" else "مكالمة صوتية واردة…"
         else -> status.labelAr
     }
-
-    val eglCtx = viewModel.eglContext
-    val showRemoteVideo = isVideoCall && remoteVideoTrack != null && eglCtx != null && !isTerminal
 
     AuroraGlassBackground {
         Box(
@@ -351,21 +381,28 @@ fun ActiveCallScreen(
                 return@Box
             }
 
-            if (isVideoCall && isLocalVideoEnabled && localVideoTrack != null && eglCtx != null && !isTerminal && !isInPipMode) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 18.dp, end = 16.dp)
-                        .size(width = 104.dp, height = 148.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .border(1.5.dp, Color.White.copy(alpha = 0.55f), RoundedCornerShape(18.dp)),
-                ) {
-                    WebRtcVideoSurface(
-                        videoTrack = localVideoTrack,
-                        eglContext = eglCtx,
-                        mirror = true,
-                        modifier = Modifier.fillMaxSize(),
-                    )
+            AnimatedVisibility(
+                visible = isVideoCall && isLocalVideoEnabled && localVideoTrack != null && eglCtx != null && !isTerminal && !isInPipMode,
+                enter = WesalMotion.modalEnter,
+                exit = WesalMotion.modalExit,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 18.dp, end = 16.dp),
+            ) {
+                if (localVideoTrack != null && eglCtx != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 104.dp, height = 148.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .border(1.5.dp, Color.White.copy(alpha = 0.55f), RoundedCornerShape(18.dp)),
+                    ) {
+                        WebRtcVideoSurface(
+                            videoTrack = localVideoTrack,
+                            eglContext = eglCtx,
+                            mirror = true,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 }
             }
 
@@ -399,14 +436,16 @@ fun ActiveCallScreen(
                         modifier = Modifier.size(180.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (!isTerminal) {
+                        if (shouldAnimateRingPulse) {
                             Box(
                                 modifier = Modifier
                                     .size(134.dp)
                                     .graphicsLayer {
-                                        scaleX = ringScale
-                                        scaleY = ringScale
-                                        alpha = if (status == CallStatus.RINGING) ringAlpha else ringAlpha * 0.45f
+                                        val s = ringScaleState.value
+                                        val a = ringAlphaState.value
+                                        scaleX = s
+                                        scaleY = s
+                                        alpha = if (status == CallStatus.RINGING) a else a * 0.45f
                                     }
                                     .clip(CircleShape)
                                     .border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
@@ -416,10 +455,12 @@ fun ActiveCallScreen(
                                 modifier = Modifier
                                     .size(152.dp)
                                     .graphicsLayer {
-                                        val outerScale = 0.96f + (ringScale - 1f) * 0.65f
+                                        val s = ringScaleState.value
+                                        val a = ringAlphaState.value
+                                        val outerScale = 0.96f + (s - 1f) * 0.65f
                                         scaleX = outerScale
                                         scaleY = outerScale
-                                        alpha = if (status == CallStatus.RINGING) ringAlpha * 0.55f else 0.14f
+                                        alpha = if (status == CallStatus.RINGING) a * 0.55f else 0.14f
                                     }
                                     .clip(CircleShape)
                                     .border(1.5.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f), CircleShape)
@@ -481,12 +522,23 @@ fun ActiveCallScreen(
                                     tint = if (isTerminal) glass.missedCallRed else MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(16.dp),
                                 )
-                                Text(
-                                    text = statusText,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (isTerminal) glass.missedCallRed else MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
+                                AnimatedContent(
+                                    targetState = statusText,
+                                    transitionSpec = {
+                                        (fadeIn(tween(WesalMotion.DurationFast, easing = WesalMotion.StandardEasing)) +
+                                            scaleIn(initialScale = 0.96f, animationSpec = tween(WesalMotion.DurationFast))) togetherWith
+                                            (fadeOut(tween(WesalMotion.DurationInstant, easing = WesalMotion.ExitEasing)) +
+                                                scaleOut(targetScale = 0.98f, animationSpec = tween(WesalMotion.DurationInstant)))
+                                    },
+                                    label = "callStatusText",
+                                ) { label ->
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (isTerminal) glass.missedCallRed else MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
                             }
                             if ((status == CallStatus.ACTIVE || status == CallStatus.CONNECTING) &&
                                 (connectionState == WebRtcConnectionState.CONNECTED || connectionState == WebRtcConnectionState.RECONNECTING || elapsedSeconds > 0L)
@@ -502,44 +554,56 @@ fun ActiveCallScreen(
                                 Spacer(modifier = Modifier.height(6.dp))
                                 NetworkQualityBadge(stats = networkStats)
                             }
-                            if (!iceRelayNotice.isNullOrBlank()) {
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Text(
-                                    text = iceRelayNotice.orEmpty(),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (connectionFailed) glass.missedCallRed else Color(0xFFFFB300),
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(
-                                            if (connectionFailed) glass.missedCallRed.copy(alpha = 0.12f)
-                                            else Color(0xFFFFB300).copy(alpha = 0.12f)
-                                        )
-                                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                                        .testTag("call_turn_warning_banner"),
-                                )
+                            AnimatedVisibility(
+                                visible = !iceRelayNotice.isNullOrBlank(),
+                                enter = WesalMotion.bannerEnter,
+                                exit = WesalMotion.bannerExit,
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Text(
+                                        text = iceRelayNotice.orEmpty(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (connectionFailed) glass.missedCallRed else Color(0xFFFFB300),
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(
+                                                if (connectionFailed) glass.missedCallRed.copy(alpha = 0.12f)
+                                                else Color(0xFFFFB300).copy(alpha = 0.12f)
+                                            )
+                                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                                            .testTag("call_turn_warning_banner"),
+                                    )
+                                }
                             }
-                            if (micPermissionDenied && !hasAudioPermission && !isTerminal) {
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Text(
-                                    text = "يلزم منح صلاحية الميكروفون للاستمرار في المكالمة",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = glass.missedCallRed,
-                                    textAlign = TextAlign.Center,
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                OutlinedButton(
-                                    onClick = {
-                                        val perms = if (isVideoCall) {
-                                            arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
-                                        } else {
-                                            arrayOf(Manifest.permission.RECORD_AUDIO)
-                                        }
-                                        permissionsLauncher.launch(perms)
-                                    },
-                                    modifier = Modifier.testTag("call_retry_mic_permission_button"),
-                                ) {
-                                    Text("منح صلاحية الميكروفون")
+                            AnimatedVisibility(
+                                visible = micPermissionDenied && !hasAudioPermission && !isTerminal,
+                                enter = WesalMotion.bannerEnter,
+                                exit = WesalMotion.bannerExit,
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Text(
+                                        text = "يلزم منح صلاحية الميكروفون للاستمرار في المكالمة",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = glass.missedCallRed,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    OutlinedButton(
+                                        onClick = {
+                                            val perms = if (isVideoCall) {
+                                                arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
+                                            } else {
+                                                arrayOf(Manifest.permission.RECORD_AUDIO)
+                                            }
+                                            permissionsLauncher.launch(perms)
+                                        },
+                                        modifier = Modifier.testTag("call_retry_mic_permission_button"),
+                                    ) {
+                                        Text("منح صلاحية الميكروفون")
+                                    }
                                 }
                             }
                         }
@@ -605,6 +669,7 @@ fun ActiveCallScreen(
                         ) {
                             if (showAnswerButton) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    val acceptInteraction = remember { MutableInteractionSource() }
                                     IconButton(
                                         onClick = {
                                             val micGranted = checkMicGranted()
@@ -624,8 +689,10 @@ fun ActiveCallScreen(
                                                 permissionsLauncher.launch(perms)
                                             }
                                         },
+                                        interactionSource = acceptInteraction,
                                         modifier = Modifier
                                             .size(64.dp)
+                                            .wesalPressScale(acceptInteraction, pressedScale = WesalMotion.PressScaleCompact)
                                             .shadow(8.dp, CircleShape, ambientColor = glass.onlinePulse.copy(alpha = 0.45f))
                                             .clip(CircleShape)
                                             .background(glass.onlinePulse)
@@ -736,6 +803,7 @@ fun ActiveCallScreen(
                             }
 
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                val endInteraction = remember { MutableInteractionSource() }
                                 IconButton(
                                     onClick = {
                                         viewModel.endCall(
@@ -745,8 +813,10 @@ fun ActiveCallScreen(
                                         )
                                         finishCallOnce()
                                     },
+                                    interactionSource = endInteraction,
                                     modifier = Modifier
                                         .size(64.dp)
+                                        .wesalPressScale(endInteraction, pressedScale = WesalMotion.PressScaleCompact)
                                         .shadow(10.dp, CircleShape, ambientColor = glass.missedCallRed.copy(alpha = 0.45f))
                                         .clip(CircleShape)
                                         .background(glass.missedCallRed)
@@ -882,6 +952,22 @@ private fun CallActionCircle(
     modifier: Modifier = Modifier,
 ) {
     val glass = LocalWesalColors.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val bgColor by animateColorAsState(
+        targetValue = if (active) MaterialTheme.colorScheme.primary else glass.surfaceTierInner,
+        animationSpec = WesalMotion.fastTween(),
+        label = "callActionBg",
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (active) Color.White.copy(alpha = 0.24f) else glass.glassBorderSubtle,
+        animationSpec = WesalMotion.fastTween(),
+        label = "callActionBorder",
+    )
+    val iconTint by animateColorAsState(
+        targetValue = if (active) Color.White else MaterialTheme.colorScheme.primary,
+        animationSpec = WesalMotion.fastTween(),
+        label = "callActionTint",
+    )
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier,
@@ -889,23 +975,22 @@ private fun CallActionCircle(
         IconButton(
             onClick = onClick,
             enabled = enabled,
+            interactionSource = interactionSource,
             modifier = Modifier
                 .size(54.dp)
+                .wesalPressScale(interactionSource, pressedScale = WesalMotion.PressScaleCompact)
                 .clip(CircleShape)
-                .background(
-                    if (active) MaterialTheme.colorScheme.primary
-                    else glass.surfaceTierInner
-                )
+                .background(bgColor)
                 .border(
                     width = 0.8.dp,
-                    color = if (active) Color.White.copy(alpha = 0.24f) else glass.glassBorderSubtle,
+                    color = borderColor,
                     shape = CircleShape,
                 ),
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = label,
-                tint = if (active) Color.White else MaterialTheme.colorScheme.primary,
+                tint = iconTint,
                 modifier = Modifier.size(25.dp),
             )
         }

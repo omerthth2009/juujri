@@ -1,35 +1,40 @@
 # Wesal (وصال) — Android Compatibility Report (API 24 – 36)
 
 **Minimum SDK:** `24` (Android 7.0 Nougat)  
-**Target SDK:** `36` (Android 15/16+)  
+**Target SDK:** `36` (Android 15/16)  
 **Compile SDK:** `36.1`  
 **Java / Kotlin Bytecode Target:** Java 11 (`sourceCompatibility = VERSION_11`, `targetCompatibility = VERSION_11`)
 
 ---
 
-## 1. API-Level & Hardware Compatibility Fixes
+## 1. Android 12–16 (API 31–36) Hardening Applied in Phase 1
 
-### A. Pre-API-28 Bitmap Decoding & EXIF Orientation (`MediaCompressor.kt`)
-- **Defect Resolved:** Below Android 9 (API 28), `MediaCompressor.decodeScaledBitmap` previously called `BitmapFactory.decodeStream(stream)` without downsampling or EXIF rotation, creating OOM risks on 12MP–48MP camera images and rotated photos on Android 7.0–8.1 devices (API 24–27).
+### A. Elimination of Notification Trampoline (`WesalNotificationHelper.kt`, `CallNotificationActionReceiver.kt`, `MainActivity.kt`)
+- **Defect Resolved:** On Android 12+ (API 31+), invoking `startActivity(...)` from a `BroadcastReceiver` when tapping a notification action is blocked as a notification trampoline. Previously, `WesalNotificationHelper.showIncomingCallNotification` built its Accept action via `PendingIntent.getBroadcast` -> `CallNotificationActionReceiver` -> `context.startActivity(MainActivity)`.
 - **Fix Implemented:**
-  1. Added `calculateInSampleSize(rawWidth, rawHeight, maxDimension)` using power-of-two subsampling.
-  2. Added two-pass `inJustDecodeBounds = true` sizing + `ExifInterface(InputStream)` orientation lookup (API 24+ safe) before decoding the subsampled bitmap and applying `rotateAndFlipBitmap(...)`, recycling intermediate bitmaps cleanly.
+  - `WesalNotificationHelper.showIncomingCallNotification` now builds `acceptPending` directly via `PendingIntent.getActivity(context, ..., MainActivity::class.java, FLAG_UPDATE_CURRENT or FLAG_IMMUTABLE)` with explicit package scoping, `ACTION_ACCEPT_CALL`, `EXTRA_CALL_ID`, and `EXTRA_AUTO_ACCEPT = true`.
+  - `CallNotificationActionReceiver` no longer launches `MainActivity` from background broadcast execution; `ACTION_DECLINE_CALL` performs bounded asynchronous Firestore rejection (`goAsync()` + timeout).
+  - `MainActivity.extractLaunchTarget` cancels the incoming call notification as soon as `callId` is extracted.
+  - Verified by `Phase1EngineeringHardeningTest` on Robolectric SDK 36.
 
-### B. Cleartext Traffic & Transport Security (`AndroidManifest.xml` & `network_security_config.xml`)
-- Added `/app/src/main/res/xml/network_security_config.xml` with `<base-config cleartextTrafficPermitted="false" />`.
-- Configured `android:usesCleartextTraffic="false"` and `android:networkSecurityConfig="@xml/network_security_config"` in `AndroidManifest.xml`.
-- Ensures Android 7.0–15+ uniformly reject accidental HTTP traffic in favor of TLS/HTTPS.
+### B. Android 12+ Auto-Enter Picture-in-Picture (`MainActivity.kt`, `WesalNavigation.kt`)
+- `MainActivity.updateAutoPipParams(eligible: Boolean)` configures `PictureInPictureParams.Builder().setAutoEnterEnabled(eligible)` on API 31+ (`Build.VERSION_CODES.S`) whenever an active video call is foregrounded (`MainAppNavHost` via `onVideoPipEligibilityChanged`).
+- `onUserLeaveHint()` is guarded with `if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S)` so legacy API 26–30 devices still transition smoothly without conflicting with API 31+ system auto-enter PiP.
 
-### C. Adaptive & Runtime Permission Handling
-- **Android 13+ (`POST_NOTIFICATIONS` / Photo Picker):**
-  - Uses zero-permission `ActivityResultContracts.PickVisualMedia` instead of broad storage permissions (`READ_EXTERNAL_STORAGE`, `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`), complying with Android 13–15 scoped storage & Google Play Photo Picker rules.
-  - Notification permission requests happen cleanly via `ActivityResultContracts.RequestPermission()`.
-- **Android 12+ (`BLUETOOTH_CONNECT`):**
-  - `WebRtcCallManager` guards Bluetooth audio routing with `Build.VERSION.SDK_INT < Build.VERSION_CODES.S || hasPermission(Manifest.permission.BLUETOOTH_CONNECT)` so Android 7–11 and Android 12–15+ operate safely without `SecurityException`.
-- **Android 8.0+ Picture-in-Picture (`MainActivity`):**
-  - `supportsPictureInPicture="true"` guarded with `if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)` inside `enterVideoPipMode()`.
+### C. API 24–36 Audio Focus Lifecycle (`core/media/WesalAudioFocusController.kt`, `data/media/VoiceNoteManager.kt`)
+- **Defect Resolved:** `VoiceNoteManager` recorded and played voice messages without acquiring or releasing system `AudioFocus`, causing playback overlap with external music/calls.
+- **Fix Implemented:**
+  - `WesalAudioFocusController` requests transient exclusive focus for `VOICE_RECORDING` and transient focus for `VOICE_PLAYBACK` using `AudioFocusRequest.Builder` on API 26+ and `AudioManager.requestAudioFocus` on API 24–25.
+  - Recording/playback automatically pauses on `AUDIOFOCUS_LOSS`, `AUDIOFOCUS_LOSS_TRANSIENT`, or `AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK`, and abandons focus cleanly on pause, stop, completion, or `release()`.
 
-### D. Responsive & RTL Layout Compatibility
-- `MainActivity` enforces RTL (`LayoutDirection.Rtl`) with safe `enableEdgeToEdge` bar styling.
-- `MainShellScreen` and `GuestAppShell` use `BoxWithConstraints` (`maxWidth >= 600.dp`) to switch automatically between bottom glass dock (phones) and `NavigationRail` (tablets/foldables).
-- All interactive controls maintain `48.dp` minimum touch targets (`WesalDimens.TouchMin`).
+---
+
+## 2. Preserved Multi-API Platform Safeguards
+
+- **Bitmap Decoding & EXIF Orientation (`MediaCompressor.kt`):** Uses `ImageDecoder` on API 28+ and two-pass `inJustDecodeBounds` + power-of-two `inSampleSize` + `ExifInterface(InputStream)` rotation on API 24–27.
+- **Transport Security (`AndroidManifest.xml`, `network_security_config.xml`):** Enforces `android:usesCleartextTraffic="false"` and `<base-config cleartextTrafficPermitted="false" />` consistently from API 24 through API 36.
+- **Permissions (`AndroidManifest.xml`, Compose screens, `WebRtcCallManager.kt`):**
+  - Android 13+ `POST_NOTIFICATIONS` checked via `WesalNotificationHelper.hasNotificationPermission` and requested at runtime.
+  - Zero-permission `ActivityResultContracts.PickVisualMedia` used for image/video picking (no broad `READ_MEDIA_IMAGES` / `READ_MEDIA_VIDEO` permissions).
+  - Android 12+ `BLUETOOTH_CONNECT` guarded gracefully in `WebRtcCallManager`.
+- **Responsive RTL Layout:** `MainActivity` enforces RTL layout direction, edge-to-edge system bars, keyboard IME padding, and `BoxWithConstraints` tablet `NavigationRail` adaptation (`>= 600.dp`). Long alert/edit dialogs in split profile, story archive, group info, backup, and privacy screens include `verticalScroll(rememberScrollState())` to remain usable on compact viewports and large font scales.

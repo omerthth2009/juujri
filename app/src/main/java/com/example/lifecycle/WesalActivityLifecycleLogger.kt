@@ -5,7 +5,11 @@ import android.app.Application
 import android.content.res.Configuration
 import android.os.Bundle
 import android.util.Log
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 data class LifecycleTransitionRecord(
     val timestampMs: Long,
@@ -27,6 +31,18 @@ object WesalActivityLifecycleLogger : Application.ActivityLifecycleCallbacks {
     private val lock = Any()
     private val history = ArrayDeque<LifecycleTransitionRecord>(MAX_HISTORY)
     private val uncaughtHandlerInstalled = AtomicBoolean(false)
+    private val startedCount = AtomicInteger(0)
+    private val resumedCount = AtomicInteger(0)
+
+    private val _isAppForegroundFlow = MutableStateFlow(false)
+    val isAppForegroundFlow: StateFlow<Boolean> = _isAppForegroundFlow.asStateFlow()
+
+    private val _isAppResumedFlow = MutableStateFlow(false)
+    val isAppResumedFlow: StateFlow<Boolean> = _isAppResumedFlow.asStateFlow()
+
+    fun isAppForeground(): Boolean = startedCount.get() > 0
+
+    fun isAppResumed(): Boolean = resumedCount.get() > 0
 
     @Volatile
     var lastTransitionSummary: String = "NONE"
@@ -40,6 +56,10 @@ object WesalActivityLifecycleLogger : Application.ActivityLifecycleCallbacks {
         synchronized(lock) {
             history.clear()
             lastTransitionSummary = "NONE"
+            startedCount.set(0)
+            resumedCount.set(0)
+            _isAppForegroundFlow.value = false
+            _isAppResumedFlow.value = false
         }
     }
 
@@ -66,6 +86,7 @@ object WesalActivityLifecycleLogger : Application.ActivityLifecycleCallbacks {
     }
 
     override fun onActivityStarted(activity: Activity) {
+        _isAppForegroundFlow.value = startedCount.incrementAndGet() > 0
         record(
             activity = activity,
             state = "STARTED",
@@ -74,6 +95,7 @@ object WesalActivityLifecycleLogger : Application.ActivityLifecycleCallbacks {
     }
 
     override fun onActivityResumed(activity: Activity) {
+        _isAppResumedFlow.value = resumedCount.incrementAndGet() > 0
         record(
             activity = activity,
             state = "RESUMED",
@@ -82,6 +104,9 @@ object WesalActivityLifecycleLogger : Application.ActivityLifecycleCallbacks {
     }
 
     override fun onActivityPaused(activity: Activity) {
+        val rem = resumedCount.decrementAndGet().coerceAtLeast(0)
+        if (rem == 0) resumedCount.set(0)
+        _isAppResumedFlow.value = rem > 0
         record(
             activity = activity,
             state = "PAUSED",
@@ -90,6 +115,9 @@ object WesalActivityLifecycleLogger : Application.ActivityLifecycleCallbacks {
     }
 
     override fun onActivityStopped(activity: Activity) {
+        val rem = startedCount.decrementAndGet().coerceAtLeast(0)
+        if (rem == 0) startedCount.set(0)
+        _isAppForegroundFlow.value = rem > 0
         record(
             activity = activity,
             state = "STOPPED",

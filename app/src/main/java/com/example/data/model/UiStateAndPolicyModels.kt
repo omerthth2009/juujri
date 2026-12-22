@@ -50,7 +50,8 @@ sealed interface UsernameLookupState {
 }
 
 object UsernamePolicy {
-    const val MIN_LENGTH = 3
+    const val MIN_LENGTH = 4
+    const val LEGACY_MIN_LENGTH = 3
     const val MAX_LENGTH = 30
     private val ALLOWED_CHARS_REGEX = Regex("^[a-zA-Z0-9_]+$")
     private val HAS_LETTER_REGEX = Regex(".*[a-zA-Z].*")
@@ -97,7 +98,20 @@ object UsernamePolicy {
     fun isReserved(normalized: String): Boolean =
         normalized.lowercase() in RESERVED_USERNAMES
 
-    fun validate(raw: String): UsernameValidationResult {
+    fun validate(raw: String): UsernameValidationResult =
+        validateInternal(raw = raw, minLength = MIN_LENGTH)
+
+    /**
+     * Validates an already-claimed username without silently rejecting or mutating
+     * legacy 3-character handles that predate the 4-character minimum policy.
+     */
+    fun validateExisting(raw: String): UsernameValidationResult =
+        validateInternal(raw = raw, minLength = LEGACY_MIN_LENGTH)
+
+    fun isValidExistingUsername(raw: String): Boolean =
+        validateExisting(raw) is UsernameValidationResult.Valid
+
+    private fun validateInternal(raw: String, minLength: Int): UsernameValidationResult {
         val clean = normalizeInput(raw)
         if (clean.isEmpty()) {
             return UsernameValidationResult.Invalid("يرجى إدخال اسم مستخدم")
@@ -105,8 +119,8 @@ object UsernamePolicy {
         if (clean.any { it.isWhitespace() }) {
             return UsernameValidationResult.Invalid("اسم المستخدم لا يمكن أن يحتوي على مسافات")
         }
-        if (clean.length < MIN_LENGTH) {
-            return UsernameValidationResult.Invalid("يجب أن يكون اسم المستخدم 3 أحرف على الأقل")
+        if (clean.length < minLength) {
+            return UsernameValidationResult.Invalid("يجب أن يكون اسم المستخدم $minLength أحرف على الأقل")
         }
         if (clean.length > MAX_LENGTH) {
             return UsernameValidationResult.Invalid("يجب أن لا يتجاوز اسم المستخدم 30 حرفاً")

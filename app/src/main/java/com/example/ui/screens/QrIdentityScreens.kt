@@ -172,6 +172,57 @@ object QrCodeUtils {
         return bmp
     }
 
+    internal fun calculateQrInSampleSize(
+        rawWidth: Int,
+        rawHeight: Int,
+        maxDimensionPx: Int = 1280,
+        maxPixels: Long = 3_500_000L,
+    ): Int {
+        if (rawWidth <= 0 || rawHeight <= 0 || maxDimensionPx <= 0) return 1
+        var sample = 1
+        while (
+            maxOf(rawWidth / sample, rawHeight / sample) > maxDimensionPx * 2 ||
+            (rawWidth.toLong() / sample) * (rawHeight.toLong() / sample) > maxPixels
+        ) {
+            sample *= 2
+        }
+        return sample.coerceAtLeast(1)
+    }
+
+    fun decodeQrFromUri(
+        context: Context,
+        uri: Uri,
+        maxDimensionPx: Int = 1280,
+        maxPixels: Long = 3_500_000L,
+    ): String? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        val readBounds = context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, bounds)
+            true
+        } ?: false
+        if (!readBounds || bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = calculateQrInSampleSize(
+                rawWidth = bounds.outWidth,
+                rawHeight = bounds.outHeight,
+                maxDimensionPx = maxDimensionPx,
+                maxPixels = maxPixels,
+            )
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOpts)
+        } ?: return null
+        return try {
+            decodeQrFromBitmap(decoded)
+        } finally {
+            if (!decoded.isRecycled) {
+                decoded.recycle()
+            }
+        }
+    }
+
     fun decodeQrFromBitmap(bitmap: Bitmap): String? {
         val scaled = if (bitmap.width > 1000 || bitmap.height > 1000) {
             val ratio = minOf(1000f / bitmap.width, 1000f / bitmap.height)
@@ -184,22 +235,28 @@ object QrCodeUtils {
         } else {
             bitmap
         }
-        val w = scaled.width
-        val h = scaled.height
-        val pixels = IntArray(w * h)
-        scaled.getPixels(pixels, 0, w, 0, 0, w, h)
-        val source = RGBLuminanceSource(w, h, pixels)
-        val reader = MultiFormatReader().apply {
-            setHints(
-                mapOf(
-                    DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
-                    DecodeHintType.TRY_HARDER to true,
+        return try {
+            val w = scaled.width
+            val h = scaled.height
+            val pixels = IntArray(w * h)
+            scaled.getPixels(pixels, 0, w, 0, 0, w, h)
+            val source = RGBLuminanceSource(w, h, pixels)
+            val reader = MultiFormatReader().apply {
+                setHints(
+                    mapOf(
+                        DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
+                        DecodeHintType.TRY_HARDER to true,
+                    )
                 )
-            )
+            }
+            runCatching {
+                reader.decode(BinaryBitmap(HybridBinarizer(source))).text
+            }.getOrNull()
+        } finally {
+            if (scaled !== bitmap && !scaled.isRecycled) {
+                scaled.recycle()
+            }
         }
-        return runCatching {
-            reader.decode(BinaryBitmap(HybridBinarizer(source))).text
-        }.getOrNull()
     }
 
     fun decodeQrFromYuvPlane(
@@ -322,10 +379,7 @@ fun QrIdentityScreen(
             scope.launch {
                 val decoded = withContext(Dispatchers.IO) {
                     runCatching {
-                        context.contentResolver.openInputStream(uri)?.use { stream ->
-                            val bmp = BitmapFactory.decodeStream(stream)
-                            bmp?.let { QrCodeUtils.decodeQrFromBitmap(it) }
-                        }
+                        QrCodeUtils.decodeQrFromUri(context, uri)
                     }.getOrNull()
                 }
                 val parsed = decoded?.let { QrCodeUtils.extractUsernameFromQr(it) }
@@ -555,10 +609,7 @@ fun QrScannerScreen(
             scope.launch {
                 val decoded = withContext(Dispatchers.IO) {
                     runCatching {
-                        context.contentResolver.openInputStream(uri)?.use { stream ->
-                            val bmp = BitmapFactory.decodeStream(stream)
-                            bmp?.let { QrCodeUtils.decodeQrFromBitmap(it) }
-                        }
+                        QrCodeUtils.decodeQrFromUri(context, uri)
                     }.getOrNull()
                 }
                 val parsed = decoded?.let { QrCodeUtils.extractUsernameFromQr(it) }

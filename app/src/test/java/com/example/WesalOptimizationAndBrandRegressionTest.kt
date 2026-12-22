@@ -38,6 +38,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -217,22 +218,22 @@ class WesalOptimizationAndBrandRegressionTest {
     @Test
     fun brandColorsAndCanonicalBubbleVectors_matchSplashAndAdaptiveResources() {
         val brandBlue = ContextCompat.getColor(appContext, R.color.wesal_brand_blue)
-        assertEquals(0xFF3B56BD.toInt(), brandBlue)
+        assertEquals(0xFF1A3779.toInt(), brandBlue)
 
-        // Verify launcher foreground, monochrome, and notification icons share the canonical speech-bubble vector geometry.
-        val canonicalVectorIds = listOf(
-            R.drawable.ic_launcher_foreground,
-            R.drawable.ic_launcher_monochrome,
-            R.drawable.ic_notification_wesal,
+        assertNotNull(ContextCompat.getDrawable(appContext, R.drawable.img_launcher_aurora))
+        assertNotNull(ContextCompat.getDrawable(appContext, R.drawable.ic_launcher_foreground))
+        assertNotNull(ContextCompat.getDrawable(appContext, R.drawable.ic_launcher_background))
+
+        // Verify monochrome (Android 12+ splash & themed icons) and notification icons share the unified Aurora Link silhouette.
+        val monochromePaths = extractVectorPathData(R.drawable.ic_launcher_monochrome)
+        val notificationPaths = extractVectorPathData(R.drawable.ic_notification_wesal)
+        assertEquals(4, monochromePaths.size)
+        assertEquals(monochromePaths, notificationPaths)
+        assertTrue(
+            "Unified Aurora Link paths must include crest and central pulse orb",
+            monochromePaths.any { it.contains("M2.0,5.8") } &&
+                monochromePaths.any { it.contains("A1.95,1.95") },
         )
-        canonicalVectorIds.forEach { resId ->
-            val paths = extractVectorPathData(resId)
-            assertTrue("Drawable $resId must contain vector pathData", paths.isNotEmpty())
-            assertTrue(
-                "Drawable $resId must use canonical speech-bubble silhouette",
-                paths.any { it.contains("20.2") && it.contains("21.2") },
-            )
-        }
     }
 
     private fun extractVectorPathData(resId: Int): List<String> {

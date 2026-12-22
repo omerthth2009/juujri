@@ -124,8 +124,8 @@ class WesalRobolectricTest {
         }
         val wm = WorkManager.getInstance(context)
 
-        MessageOutboxScheduler.enqueueFlush(context, outboxId = "out_abc123")
-        val flushInfos = wm.getWorkInfosForUniqueWork(MessageOutboxScheduler.UNIQUE_FLUSH_WORK_NAME).get()
+        MessageOutboxScheduler.enqueueFlush(context, outboxId = "out_abc123", expectedUid = "uid_test")
+        val flushInfos = wm.getWorkInfosForUniqueWork(MessageOutboxScheduler.flushWorkName("out_abc123")).get()
         assertEquals(1, flushInfos.size)
         val flushInfo = flushInfos.first()
         assertTrue(
@@ -133,6 +133,20 @@ class WesalRobolectricTest {
         )
         assertEquals(NetworkType.CONNECTED, flushInfo.constraints.requiredNetworkType)
         assertTrue(MessageOutboxScheduler.TAG_OUTBOX in flushInfo.tags)
+
+        // Second outbox item must remain independently scheduled without replacing out_abc123
+        MessageOutboxScheduler.enqueueFlush(context, outboxId = "out_xyz789", expectedUid = "uid_test")
+        val flushInfosSecond = wm.getWorkInfosForUniqueWork(MessageOutboxScheduler.flushWorkName("out_xyz789")).get()
+        assertEquals(1, flushInfosSecond.size)
+        assertTrue(flushInfosSecond.first().state == WorkInfo.State.ENQUEUED || flushInfosSecond.first().state == WorkInfo.State.RUNNING)
+        val flushInfosFirstAfter = wm.getWorkInfosForUniqueWork(MessageOutboxScheduler.flushWorkName("out_abc123")).get()
+        assertEquals(flushInfo.id, flushInfosFirstAfter.first().id)
+
+        // Shared drain work also coexists with per-item work
+        MessageOutboxScheduler.enqueueFlush(context, outboxId = null, expectedUid = "uid_test")
+        val drainInfos = wm.getWorkInfosForUniqueWork(MessageOutboxScheduler.UNIQUE_FLUSH_WORK_NAME).get()
+        assertEquals(1, drainInfos.size)
+        assertTrue(drainInfos.first().state == WorkInfo.State.ENQUEUED || drainInfos.first().state == WorkInfo.State.RUNNING)
 
         val futureItems = listOf(
             OutboxMessage(
@@ -145,14 +159,20 @@ class WesalRobolectricTest {
                 nextRetryAtMillis = System.currentTimeMillis() + 60_000L,
             )
         )
-        MessageOutboxScheduler.syncPending(context, futureItems)
+        MessageOutboxScheduler.syncPending(context, futureItems, expectedUid = "uid_test")
         val delayedInfos = wm.getWorkInfosForUniqueWork(MessageOutboxScheduler.UNIQUE_DELAYED_RETRY_WORK_NAME).get()
         assertEquals(1, delayedInfos.size)
         assertEquals(NetworkType.CONNECTED, delayedInfos.first().constraints.requiredNetworkType)
 
         MessageOutboxScheduler.cancelAll(context)
-        val afterCancel = wm.getWorkInfosForUniqueWork(MessageOutboxScheduler.UNIQUE_FLUSH_WORK_NAME).get()
-        assertTrue(afterCancel.isEmpty() || afterCancel.first().state == WorkInfo.State.CANCELLED)
+        val afterCancelItem1 = wm.getWorkInfosForUniqueWork(MessageOutboxScheduler.flushWorkName("out_abc123")).get()
+        val afterCancelItem2 = wm.getWorkInfosForUniqueWork(MessageOutboxScheduler.flushWorkName("out_xyz789")).get()
+        val afterCancelDrain = wm.getWorkInfosForUniqueWork(MessageOutboxScheduler.UNIQUE_FLUSH_WORK_NAME).get()
+        val afterCancelDelayed = wm.getWorkInfosForUniqueWork(MessageOutboxScheduler.UNIQUE_DELAYED_RETRY_WORK_NAME).get()
+        assertTrue(afterCancelItem1.isEmpty() || afterCancelItem1.first().state == WorkInfo.State.CANCELLED)
+        assertTrue(afterCancelItem2.isEmpty() || afterCancelItem2.first().state == WorkInfo.State.CANCELLED)
+        assertTrue(afterCancelDrain.isEmpty() || afterCancelDrain.first().state == WorkInfo.State.CANCELLED)
+        assertTrue(afterCancelDelayed.isEmpty() || afterCancelDelayed.first().state == WorkInfo.State.CANCELLED)
     }
 
     @Test

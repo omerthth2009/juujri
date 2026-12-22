@@ -11,6 +11,8 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    // Legacy-compatible validators (3..30) keep already-claimed 3-char handles readable,
+    // deletable, and valid on unchanged profile updates without silent modification.
     function isValidUsernameKey(key) {
       return key is string &&
              key.size() >= 3 &&
@@ -24,6 +26,23 @@ service cloud.firestore {
              name.size() >= 3 &&
              name.size() <= 30 &&
              name.matches('^[a-zA-Z0-9_]{3,30}$') &&
+             name.matches('.*[a-zA-Z].*');
+    }
+
+    // Strict validators (4..30) enforced for all NEW username claims.
+    function isValidNewUsernameKey(key) {
+      return key is string &&
+             key.size() >= 4 &&
+             key.size() <= 30 &&
+             key.matches('^[a-z0-9_]{4,30}$') &&
+             key.matches('.*[a-z].*');
+    }
+
+    function isValidNewUsernameDisplay(name) {
+      return name is string &&
+             name.size() >= 4 &&
+             name.size() <= 30 &&
+             name.matches('^[a-zA-Z0-9_]{4,30}$') &&
              name.matches('.*[a-zA-Z].*');
     }
 
@@ -50,6 +69,28 @@ service cloud.firestore {
              newMap.diff(oldMap).affectedKeys().hasOnly([request.auth.uid]);
     }
 
+    function isOwnUidToggleList(newList, oldList, maxLen) {
+      return isBoundedStringList(newList, maxLen) &&
+             newList.toSet().difference(oldList.toSet()).hasOnly([request.auth.uid]) &&
+             oldList.toSet().difference(newList.toSet()).hasOnly([request.auth.uid]);
+    }
+
+    function canPostMessageToChat(chatData, msgType) {
+      return request.auth.uid in chatData.participantIds && (
+        chatData.type == 'DIRECT' ||
+        (chatData.type == 'CHANNEL' && request.auth.uid in chatData.adminIds) ||
+        (
+          chatData.type == 'GROUP' && (
+            request.auth.uid in chatData.adminIds ||
+            (
+              chatData.get('memberPermissions', {}).get('sendMessages', true) == true &&
+              (msgType != 'POLL' || chatData.get('memberPermissions', {}).get('createPolls', true) == true)
+            )
+          )
+        )
+      );
+    }
+
     // --- Validation Helpers ---
 
     function isReservedUsername(key) {
@@ -63,10 +104,10 @@ service cloud.firestore {
     }
 
     function isValidUsernameMapping(data, normalizedKey) {
-      return isValidUsernameKey(normalizedKey) &&
+      return isValidNewUsernameKey(normalizedKey) &&
              !isReservedUsername(normalizedKey) &&
              data.uid is string && isValidId(data.uid) &&
-             data.username is string && isValidUsernameDisplay(data.username) &&
+             data.username is string && isValidNewUsernameDisplay(data.username) &&
              data.normalizedUsername is string && data.normalizedUsername == normalizedKey &&
              data.username.lower() == normalizedKey &&
              data.createdAt is timestamp && data.createdAt <= request.time;
@@ -502,19 +543,19 @@ service cloud.firestore {
         (prevStatus == 'INITIATING' && (
           (nextStatus == 'RINGING' && request.auth.uid == callerId) ||
           (nextStatus == 'CANCELLED' && request.auth.uid == callerId) ||
+          (nextStatus == 'MISSED' && request.auth.uid == callerId) ||
           (nextStatus in ['REJECTED', 'DECLINED'] && request.auth.uid == calleeId) ||
           (nextStatus in ['ACCEPTED', 'CONNECTING'] && request.auth.uid == calleeId && request.time <= createdAt + duration.value(120, 's')) ||
-          (nextStatus in ['MISSED', 'FAILED'])
+          (nextStatus == 'FAILED')
         )) ||
         (prevStatus == 'RINGING' && (
           (nextStatus in ['ACCEPTED', 'CONNECTING'] && request.auth.uid == calleeId && request.time <= createdAt + duration.value(120, 's')) ||
           (nextStatus in ['REJECTED', 'DECLINED'] && request.auth.uid == calleeId) ||
-          (nextStatus == 'CANCELLED' && request.auth.uid == callerId) ||
-          (nextStatus in ['MISSED', 'FAILED'])
+          (nextStatus in ['CANCELLED', 'MISSED'] && request.auth.uid == callerId) ||
+          (nextStatus == 'FAILED')
         )) ||
         (prevStatus == 'ACCEPTED' && (
           (nextStatus == 'CONNECTING' && request.auth.uid == calleeId) ||
-          (nextStatus == 'CANCELLED' && request.auth.uid == callerId) ||
           (nextStatus in ['ACTIVE', 'ENDED', 'FAILED'])
         )) ||
         (prevStatus == 'CONNECTING' && nextStatus in ['ACTIVE', 'ENDED', 'FAILED']) ||
@@ -528,7 +569,7 @@ service cloud.firestore {
       allow list: if false;
 
       allow create: if isSignedIn() &&
-                       isValidUsernameKey(normalizedUsername) &&
+                       isValidNewUsernameKey(normalizedUsername) &&
                        !isReservedUsername(normalizedUsername) &&
                        incoming().keys().hasAll(['uid', 'username', 'normalizedUsername', 'createdAt']) &&
                        incoming().keys().hasOnly(['uid', 'username', 'normalizedUsername', 'createdAt']) &&
@@ -855,12 +896,21 @@ service cloud.firestore {
 
     function canUpdateChatWithChangedKeys(chatId, changedKeys) {
       return (
-        // Action 1: Participant updates last message preview or unread counts
+        // Action 1a: Any participant clears/updates ONLY their own unreadCounts.<uid> entry
         (
-          changedKeys.hasOnly(['lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'lastMessageAt', 'unreadCounts', 'updatedAt']) &&
+          changedKeys.hasOnly(['unreadCounts', 'updatedAt']) &&
           request.auth.uid in existing().participantIds &&
           incoming().participantIds == existing().participantIds &&
-          incoming().adminIds == existing().adminIds
+          incoming().adminIds == existing().adminIds &&
+          isOwnUidMapMutation(incoming().unreadCounts, existing().get('unreadCounts', {}))
+        ) ||
+        // Action 1b: Authorized poster updates last message preview and unreadCounts
+        (
+          changedKeys.hasOnly(['lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'lastMessageAt', 'unreadCounts', 'updatedAt']) &&
+          incoming().participantIds == existing().participantIds &&
+          incoming().adminIds == existing().adminIds &&
+          incoming().lastMessageSenderId == request.auth.uid &&
+          canPostMessageToChat(existing(), incoming().lastMessageType)
         ) ||
         // Action 2: Group/Channel admin edits info, membership, permissions, or invite link
         (
@@ -871,7 +921,8 @@ service cloud.firestore {
             'subscriberCount', 'disappearAfterSeconds', 'themePreset', 'updatedAt'
           ]) &&
           request.auth.uid in existing().participantIds &&
-          request.auth.uid in existing().adminIds
+          request.auth.uid in existing().adminIds &&
+          incoming().participantIds.toSet().hasAll(incoming().adminIds.toSet())
         ) ||
         // Action 2b: Group participant adds new members when memberPermissions.addMembers == true (append-only)
         (
@@ -888,17 +939,23 @@ service cloud.firestore {
           incoming().participantIds.toSet().hasAll(incoming().participantNames.diff(existing().participantNames).addedKeys()) &&
           (!('subscriberCount' in incoming()) || incoming().subscriberCount == incoming().participantIds.size())
         ) ||
-        // Action 3: Participant pins or unpins a message in chat
+        // Action 3: Participant pins/unpins a message (admin-only on channels, authorized senders on groups)
         (
           changedKeys.hasOnly(['pinnedMessageId', 'pinnedMessagePreview', 'updatedAt']) &&
           request.auth.uid in existing().participantIds &&
           incoming().participantIds == existing().participantIds &&
-          incoming().adminIds == existing().adminIds
+          incoming().adminIds == existing().adminIds &&
+          (
+            existing().type == 'DIRECT' ||
+            (existing().type == 'CHANNEL' && request.auth.uid in existing().adminIds) ||
+            (existing().type == 'GROUP' && (request.auth.uid in existing().adminIds || existing().get('memberPermissions', {}).get('sendMessages', true) == true))
+          )
         ) ||
-        // Action 4: Participant updates live typing status (own UID key only)
+        // Action 4: Participant updates live typing status (own UID key only; admin-only on channels)
         (
           changedKeys.hasOnly(['typingUsers']) &&
           request.auth.uid in existing().participantIds &&
+          (existing().type != 'CHANNEL' || request.auth.uid in existing().adminIds) &&
           incoming().participantIds == existing().participantIds &&
           incoming().adminIds == existing().adminIds &&
           'typingUsers' in incoming() &&
@@ -1070,7 +1127,7 @@ service cloud.firestore {
                          incoming().senderId == request.auth.uid &&
                          request.auth.uid in incoming().participantIds &&
                          exists(/databases/$(database)/documents/chats/$(chatId)) &&
-                         request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participantIds &&
+                         canPostMessageToChat(get(/databases/$(database)/documents/chats/$(chatId)).data, incoming().type) &&
                          incoming().participantIds.size() == get(/databases/$(database)/documents/chats/$(chatId)).data.participantIds.size() &&
                          incoming().participantIds.hasAll(get(/databases/$(database)/documents/chats/$(chatId)).data.participantIds) &&
                          get(/databases/$(database)/documents/chats/$(chatId)).data.participantIds.hasAll(incoming().participantIds);
@@ -1093,7 +1150,11 @@ service cloud.firestore {
                                (
                                  existing().deleted == false &&
                                  incoming().diff(existing()).affectedKeys().hasOnly(['important']) &&
-                                 incoming().important is bool
+                                 incoming().important is bool &&
+                                 (
+                                   get(/databases/$(database)/documents/chats/$(chatId)).data.type != 'CHANNEL' ||
+                                   request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.adminIds
+                                 )
                                ) ||
                                (
                                  existing().deleted == false &&
@@ -1196,11 +1257,17 @@ service cloud.firestore {
                          incoming().createdAt == existing().createdAt && (
                            (
                              request.auth.uid in existing().participantIds &&
-                             incoming().diff(existing()).affectedKeys().hasOnly(['rsvps'])
+                             incoming().diff(existing()).affectedKeys().hasOnly(['rsvps']) &&
+                             isOwnUidMapMutation(incoming().get('rsvps', {}), existing().get('rsvps', {})) &&
+                             (
+                               !(request.auth.uid in incoming().get('rsvps', {})) ||
+                               incoming().rsvps[request.auth.uid] in ['GOING', 'MAYBE', 'DECLINED']
+                             )
                            ) ||
                            (
                              request.auth.uid in existing().participantIds &&
-                             incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'completedBy'])
+                             incoming().diff(existing()).affectedKeys().hasOnly(['completed', 'completedBy']) &&
+                             isOwnUidToggleList(incoming().get('completedBy', []), existing().get('completedBy', []), 200)
                            ) ||
                            (
                              (request.auth.uid == existing().creatorId || request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.adminIds) &&
@@ -1327,7 +1394,11 @@ service cloud.firestore {
       return changedKeys.hasOnly([
         'status', 'durationSeconds', 'offerSdp', 'answerSdp',
         'activeParticipantIds', 'callerVideoEnabled', 'calleeVideoEnabled', 'updatedAt'
-      ]) && (
+      ]) &&
+      (
+        incoming().status in ['ACTIVE', 'ENDED', 'FAILED'] ||
+        incoming().durationSeconds == existing().durationSeconds
+      ) && (
         (
           existing().get('groupCall', false) == false &&
           (!('offerSdp' in changedKeys) || (
@@ -1345,7 +1416,27 @@ service cloud.firestore {
         ) ||
         (
           existing().get('groupCall', false) == true &&
+          (!('callerVideoEnabled' in changedKeys) || request.auth.uid == existing().callerId) &&
           isValidCallStatusTransition(existing().status, incoming().status) &&
+          (
+            incoming().status == existing().status ||
+            incoming().status != 'ACTIVE' ||
+            request.auth.uid in incoming().get('activeParticipantIds', [])
+          ) &&
+          (
+            !(incoming().status in ['CANCELLED', 'REJECTED', 'DECLINED', 'MISSED']) ||
+            (
+              request.auth.uid == existing().callerId &&
+              incoming().get('activeParticipantIds', []).size() <= 1
+            )
+          ) &&
+          (
+            incoming().status != 'ENDED' ||
+            (
+              (request.auth.uid == existing().callerId && incoming().get('activeParticipantIds', []).size() == 0) ||
+              (incoming().get('activeParticipantIds', []).size() == 0 && existing().get('activeParticipantIds', []).size() <= 1)
+            )
+          ) &&
           (
             !('activeParticipantIds' in changedKeys) ||
             (

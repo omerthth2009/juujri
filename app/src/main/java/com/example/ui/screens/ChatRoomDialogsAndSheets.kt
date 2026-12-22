@@ -155,6 +155,7 @@ internal fun ChatRoomDialogsAndSheets(
     onRefreshLocationPreview: () -> Unit,
     onStartCall: (String) -> Unit,
     onShowSnackbar: (String) -> Unit,
+    onReactionBurst: ((Message, String) -> Unit)? = null,
 ) {
     val glass = LocalWesalColors.current
     val clipboard = LocalClipboardManager.current
@@ -525,6 +526,7 @@ internal fun ChatRoomDialogsAndSheets(
             isPinned = chat?.pinnedMessageId == ctxMsg.id,
             isBookmarked = ctxMsg.id in bookmarkedMessageIds,
             onReact = { emoji ->
+                onReactionBurst?.invoke(ctxMsg, emoji)
                 viewModel.toggleReaction(ctxMsg, emoji)
                 overlayMessageState.value = null
             },
@@ -1136,11 +1138,14 @@ internal fun OutboxQueueStrip(
                     modifier = Modifier.size(20.dp),
                 )
                 Column(modifier = Modifier.weight(1f)) {
+                    val queueLabel = if (items.size > 1) {
+                        androidx.compose.ui.res.stringResource(com.example.R.string.upload_queue_count, items.size)
+                    } else ""
                     val titleText = when {
-                        progress != null -> progress.formattedHeaderLabel()
+                        progress != null -> if (items.size > 1) "${progress.formattedHeaderLabel()} • $queueLabel" else progress.formattedHeaderLabel()
                         !isOnline && status == OutboxStatus.QUEUED ->
-                            if (items.size > 1) "بانتظار الشبكة (${items.size} رسائل)" else "بانتظار عودة الاتصال بالإنترنت"
-                        items.size > 1 -> "${status.labelAr} (${items.size} رسائل)"
+                            if (items.size > 1) "بانتظار الشبكة • $queueLabel" else "بانتظار عودة الاتصال بالإنترنت"
+                        items.size > 1 -> "${status.labelAr} • $queueLabel"
                         else -> status.labelAr
                     }
                     Text(
@@ -1166,7 +1171,7 @@ internal fun OutboxQueueStrip(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (progress == null) {
+                if (progress == null || hasFailure) {
                     IconButton(
                         onClick = { onRetry(first) },
                         modifier = Modifier

@@ -12,10 +12,10 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import com.example.data.ai.ensureAppCheckConfigured
 import com.example.data.firestore.FirestoreProvider
 import com.example.data.model.PrivateUser
 import com.example.data.preferences.ThemePreferencesRepository
-import com.example.data.repository.AuthRepository
 import com.example.lifecycle.ErrorDomain
 import com.example.lifecycle.WesalCrashlytics
 import com.google.firebase.Firebase
@@ -30,6 +30,7 @@ class CloudBackupWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
+        ensureAppCheckConfigured(applicationContext)
         val currentUser = Firebase.auth.currentUser ?: return Result.success()
         val expectedUid = inputData.getString(KEY_EXPECTED_UID)?.takeIf { it.isNotBlank() }
             ?: return Result.success()

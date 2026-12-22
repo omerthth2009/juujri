@@ -23,12 +23,14 @@ import com.google.firebase.Timestamp
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.ConcurrentHashMap
 
 internal class ChatRoomOutboxCoordinator(
     private val scope: CoroutineScope,
@@ -62,6 +64,34 @@ internal class ChatRoomOutboxCoordinator(
 
     private val _optimisticMessages = MutableStateFlow<List<Message>>(emptyList())
     val optimisticMessages: StateFlow<List<Message>> = _optimisticMessages.asStateFlow()
+
+    private val queuedOutboxPaths = ConcurrentHashMap.newKeySet<String>()
+    private val activeQueuingPaths = ConcurrentHashMap.newKeySet<String>()
+    private val inFlightStagedIds = ConcurrentHashMap.newKeySet<String>()
+
+    internal fun protectedStagedPaths(): Set<String> = buildSet {
+        addAll(queuedOutboxPaths)
+        addAll(activeQueuingPaths)
+        chatOutboxMessages.value.forEach { outbox ->
+            outbox.localFilePath?.takeIf { it.isNotBlank() }?.let(::add)
+            outbox.localThumbnailPath?.takeIf { it.isNotBlank() }?.let(::add)
+        }
+    }
+
+    private fun markPathsActiveQueuing(stagedPath: String?, thumbPath: String?) {
+        stagedPath?.takeIf { it.isNotBlank() }?.let { activeQueuingPaths.add(it) }
+        thumbPath?.takeIf { it.isNotBlank() }?.let { activeQueuingPaths.add(it) }
+    }
+
+    private fun unmarkPathsActiveQueuing(stagedPath: String?, thumbPath: String?) {
+        stagedPath?.takeIf { it.isNotBlank() }?.let { activeQueuingPaths.remove(it) }
+        thumbPath?.takeIf { it.isNotBlank() }?.let { activeQueuingPaths.remove(it) }
+    }
+
+    private fun markPathsOutboxOwned(stagedPath: String?, thumbPath: String?) {
+        stagedPath?.takeIf { it.isNotBlank() }?.let { queuedOutboxPaths.add(it) }
+        thumbPath?.takeIf { it.isNotBlank() }?.let { queuedOutboxPaths.add(it) }
+    }
 
     fun setMediaSending(sending: Boolean) {
         _isSendingMedia.value = sending
@@ -281,7 +311,7 @@ internal class ChatRoomOutboxCoordinator(
         }
 
         // Schedule durable WorkManager delivery before attempting fast dispatch so process death never drops the message.
-        appContext?.let { ctx -> MessageOutboxScheduler.enqueueFlush(ctx, outbox.id) }
+        appContext?.let { ctx -> MessageOutboxScheduler.enqueueFlush(ctx, outbox.id, expectedUid = currentUserId) }
         WesalSoundPlayer.playSendCue(
             enabled = inAppSoundsEnabled.value,
             tone = notificationTone.value,
@@ -400,7 +430,7 @@ internal class ChatRoomOutboxCoordinator(
                 return@launch
             }
             chatRepository.retryOutboxMessageNow(item.id)
-            appContext?.let { ctx -> MessageOutboxScheduler.enqueueFlush(ctx, item.id) }
+            appContext?.let { ctx -> MessageOutboxScheduler.enqueueFlush(ctx, item.id, expectedUid = currentUserId) }
             val chat = resolveActiveChat()
             val itemType = item.resolvedType()
             val timeoutMs = if (!item.localFilePath.isNullOrBlank() &&
@@ -459,7 +489,12 @@ internal class ChatRoomOutboxCoordinator(
                 val accepted = mutableListOf<StagedChatMedia>()
                 val errors = mutableListOf<String>()
                 for (uri in uris.take(10)) {
-                    ChatMediaManager.inspectAndStageMediaUri(ctx, uri, forcedKind)
+                    ChatMediaManager.inspectAndStageMediaUri(
+                        context = ctx,
+                        uri = uri,
+                        forcedKind = forcedKind,
+                        ownerUid = currentUserId,
+                    )
                         .onSuccess { staged -> accepted.add(staged) }
                         .onFailure { err ->
                             errors.add(err.localizedMessage ?: "تعذر قراءة أحد الملفات المختارة")
@@ -483,7 +518,11 @@ internal class ChatRoomOutboxCoordinator(
         val target = _stagedAttachments.value.firstOrNull { it.localId == localId }
         _stagedAttachments.update { list -> list.filterNot { it.localId == localId } }
         if (target != null) {
-            ChatMediaManager.cleanupStagedFiles(target.stagedFilePath, target.thumbnailFilePath)
+            ChatMediaManager.cleanupStagedFilesIfUnreferenced(
+                stagedFilePath = target.stagedFilePath,
+                thumbnailFilePath = target.thumbnailFilePath,
+                protectedPaths = protectedStagedPaths(),
+            )
         }
     }
 
@@ -491,64 +530,118 @@ internal class ChatRoomOutboxCoordinator(
         val previous = _stagedAttachments.value
         _stagedAttachments.value = emptyList()
         if (deleteFiles) {
-            previous.forEach { ChatMediaManager.cleanupStagedFiles(it.stagedFilePath, it.thumbnailFilePath) }
+            val protected = protectedStagedPaths()
+            previous.forEach {
+                ChatMediaManager.cleanupStagedFilesIfUnreferenced(
+                    stagedFilePath = it.stagedFilePath,
+                    thumbnailFilePath = it.thumbnailFilePath,
+                    protectedPaths = protected,
+                )
+            }
         }
     }
 
+    /**
+     * Stages attachments for sequential outbox dispatch while keeping unqueued items intact in
+     * [stagedAttachments] until each item is durably queued. Coroutine cancellation never deletes
+     * recoverable staged files or drops remaining unsent items.
+     */
     fun sendStagedMediaAttachments(
         caption: String,
         ephemeral: Boolean = false,
         onQueuedAll: () -> Unit = {},
-    ) {
-        val items = _stagedAttachments.value
-        if (items.isEmpty()) return
-        _stagedAttachments.value = emptyList()
+    ): Job? {
+        val items = _stagedAttachments.value.filter { item ->
+            (item.ownerUid.isBlank() || item.ownerUid == currentUserId) &&
+                ChatMediaManager.isPathOwnedByAccount(
+                    filePath = item.stagedFilePath,
+                    ownerUid = currentUserId,
+                    allowLegacyFlat = item.ownerUid.isBlank(),
+                ) &&
+                item.localId !in inFlightStagedIds
+        }
+        if (items.isEmpty()) return null
         val reply = getReplyTarget()
         val cleanCaption = caption.trim()
         clearTypingNow()
 
-        scope.launch {
+        items.forEach { inFlightStagedIds.add(it.localId) }
+        return scope.launch {
             _isSendingMedia.value = true
             try {
-                items.forEachIndexed { index, item ->
+                var allQueued = true
+                for ((index, item) in items.withIndex()) {
+                    if (item.localId !in _stagedAttachments.value.map { it.localId }) {
+                        continue
+                    }
                     val itemCaption = if (index == 0) cleanCaption else ""
                     val msgType = if (item.kind == MediaAttachmentKind.VIDEO) {
                         MessageType.VIDEO
                     } else {
                         MessageType.IMAGE
                     }
-                    var queuedOk = false
-                    enqueueAndDispatchOutbox(
-                        type = msgType,
-                        text = itemCaption,
-                        localFilePath = item.stagedFilePath,
-                        localThumbnailPath = item.thumbnailFilePath,
-                        width = item.width.toLong().takeIf { it > 0L },
-                        height = item.height.toLong().takeIf { it > 0L },
-                        fileName = item.fileName,
-                        mimeType = item.mimeType,
-                        fileSizeBytes = item.fileSizeBytes,
-                        durationMs = item.durationMs.takeIf { it > 0L },
-                        replyToId = if (index == 0) reply?.id?.takeIf { it.isNotBlank() } else null,
-                        replyPreview = if (index == 0) reply?.let { buildReplyPreview(it) } else null,
-                        ephemeral = ephemeral,
-                        clearReplyAndDraftOnQueue = (index == 0),
-                        onQueued = { queued -> queuedOk = queued },
-                    )
-                    if (!queuedOk) {
-                        ChatMediaManager.cleanupStagedFiles(item.stagedFilePath, item.thumbnailFilePath)
+                    var queuedOk: Boolean? = null
+                    markPathsActiveQueuing(item.stagedFilePath, item.thumbnailFilePath)
+                    try {
+                        enqueueAndDispatchOutbox(
+                            type = msgType,
+                            text = itemCaption,
+                            localFilePath = item.stagedFilePath,
+                            localThumbnailPath = item.thumbnailFilePath,
+                            width = item.width.toLong().takeIf { it > 0L },
+                            height = item.height.toLong().takeIf { it > 0L },
+                            fileName = item.fileName,
+                            mimeType = item.mimeType,
+                            fileSizeBytes = item.fileSizeBytes,
+                            durationMs = item.durationMs.takeIf { it > 0L },
+                            replyToId = if (index == 0) reply?.id?.takeIf { it.isNotBlank() } else null,
+                            replyPreview = if (index == 0) reply?.let { buildReplyPreview(it) } else null,
+                            ephemeral = ephemeral,
+                            clearReplyAndDraftOnQueue = (index == 0),
+                            onQueued = { queued ->
+                                queuedOk = queued
+                                if (queued) {
+                                    markPathsOutboxOwned(item.stagedFilePath, item.thumbnailFilePath)
+                                    _stagedAttachments.update { list -> list.filterNot { it.localId == item.localId } }
+                                }
+                            },
+                        )
+                    } catch (e: CancellationException) {
+                        // Preserve unqueued staged attachments and leave outbox-owned files untouched.
+                        throw e
+                    } finally {
+                        unmarkPathsActiveQueuing(item.stagedFilePath, item.thumbnailFilePath)
+                        inFlightStagedIds.remove(item.localId)
+                    }
+                    if (queuedOk != true) {
+                        allQueued = false
                     }
                 }
-                onQueuedAll()
+                if (allQueued) {
+                    onQueuedAll()
+                }
             } finally {
+                items.forEach { inFlightStagedIds.remove(it.localId) }
                 _isSendingMedia.value = false
             }
         }
     }
 
+    /**
+     * Test-only helper to stage items directly into the coordinator state without ContentResolver I/O.
+     */
+    internal fun seedStagedAttachmentsForTest(items: List<StagedChatMedia>) {
+        _stagedAttachments.value = items
+    }
+
     fun cleanupStagedFilesOnClear() {
+        val protected = protectedStagedPaths()
         _stagedAttachments.value.forEach {
-            ChatMediaManager.cleanupStagedFiles(it.stagedFilePath, it.thumbnailFilePath)
+            ChatMediaManager.cleanupStagedFilesIfUnreferenced(
+                stagedFilePath = it.stagedFilePath,
+                thumbnailFilePath = it.thumbnailFilePath,
+                protectedPaths = protected,
+            )
         }
         _stagedAttachments.value = emptyList()
     }

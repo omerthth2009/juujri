@@ -347,7 +347,7 @@ private fun GroupActivityCard(
             val sched = activity.scheduledAtMillis
             if (sched != null && sched > 0L) {
                 val formattedDate = remember(sched) {
-                    SimpleDateFormat("EEE d MMM • hh:mm a", Locale("ar")).format(Date(sched))
+                    SimpleDateFormat("EEE d MMM • hh:mm a", Locale.forLanguageTag("ar")).format(Date(sched))
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -407,7 +407,7 @@ private fun CreateGroupActivityDialog(
     var eventTimeError by remember { mutableStateOf<String?>(null) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
-    val previewFmt = remember { SimpleDateFormat("EEE d MMM • hh:mm a", Locale("ar")) }
+    val previewFmt = remember { SimpleDateFormat("EEE d MMM • hh:mm a", Locale.forLanguageTag("ar")) }
 
     val scheduleOptions = remember {
         listOf(

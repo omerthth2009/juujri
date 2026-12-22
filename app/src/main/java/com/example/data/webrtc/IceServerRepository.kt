@@ -1,7 +1,9 @@
 package com.example.data.webrtc
 
 import android.util.Log
+import com.example.core.error.WesalErrorMapper
 import com.example.data.media.SupabaseStorageConfig
+import com.example.data.network.WesalHttpClients
 import com.example.lifecycle.ErrorDomain
 import com.example.lifecycle.WesalCrashlytics
 import com.google.firebase.Firebase
@@ -22,7 +24,6 @@ import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
-import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -88,12 +89,20 @@ class IceServerRepository(
                 )
             }
 
-            var (code, bodyStr) = executeTurnIcePost(cfg, token, cleanCallId)
+            suspend fun postTurnIceWithRetry(bearerToken: String): Pair<Int, String> =
+                WesalHttpClients.executeWithBackoff(
+                    maxRetries = 2,
+                    shouldRetryResult = { (httpCode, _) -> WesalHttpClients.isRetryableHttpCode(httpCode) },
+                ) {
+                    executeTurnIcePost(cfg, bearerToken, cleanCallId)
+                }
+
+            var (code, bodyStr) = postTurnIceWithRetry(token)
             if (code == 401) {
                 val refreshed = runCatching { firebaseTokenProvider(true) }.getOrNull().orEmpty()
                 if (refreshed.isNotBlank() && refreshed != token) {
                     token = refreshed
-                    val retryResult = executeTurnIcePost(cfg, token, cleanCallId)
+                    val retryResult = postTurnIceWithRetry(token)
                     code = retryResult.first
                     bodyStr = retryResult.second
                 }
@@ -132,12 +141,16 @@ class IceServerRepository(
                 stage = "turn_ice_network_fallback",
                 message = "turn-ice fallback: ${t.javaClass.simpleName}",
             )
+            val mapped = WesalErrorMapper.map(
+                error = t,
+                fallbackAr = "تعذر الاتصال بخادم TURN",
+            )
             IceFetchResult(
                 specs = defaultStun,
                 hasTurnRelay = false,
                 fromServer = false,
                 ttlSeconds = 0L,
-                failureReason = "تعذر الاتصال بخادم TURN (${t.localizedMessage ?: t.javaClass.simpleName})؛ سيتم المحاولة عبر STUN فقط",
+                failureReason = "${mapped.messageAr}؛ سيتم المحاولة عبر STUN فقط",
             )
         }
     }
@@ -159,10 +172,18 @@ class IceServerRepository(
             .header("Content-Type", "application/json")
             .header("Cache-Control", "no-store")
             .post(body)
+        WesalHttpClients.sanitizeIdempotencyKey("turn-ice:$callId")?.let { idempKey ->
+            reqBuilder.header(WesalHttpClients.HEADER_IDEMPOTENCY_KEY, idempKey)
+        }
         if (!anonKey.startsWith("sb_publishable_")) {
             reqBuilder.header("Authorization", "Bearer $anonKey")
         }
-        val call = okHttpClient.newCall(reqBuilder.build())
+        val activeClient = if (okHttpClient === WesalHttpClients.edgeControlClient) {
+            WesalHttpClients.edgeControlClientFor(cfg.allowHttpForTest)
+        } else {
+            okHttpClient
+        }
+        val call = activeClient.newCall(reqBuilder.build())
         return executeCallCancellable(call).use { resp ->
             resp.code to resp.body?.string().orEmpty()
         }
@@ -330,11 +351,7 @@ class IceServerRepository(
             }
         }
 
-        private fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
-            .writeTimeout(8, TimeUnit.SECONDS)
-            .build()
+        private fun defaultOkHttpClient(): OkHttpClient = WesalHttpClients.edgeControlClient
 
         private fun defaultFirebaseTokenProvider(
             auth: FirebaseAuth = Firebase.auth,

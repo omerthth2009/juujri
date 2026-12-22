@@ -16,23 +16,111 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.model.NotificationTonePreset
 
+/**
+ * Notification channel provisioning and notification builders for messages, incoming calls,
+ * and background voice-note playback controls.
+ *
+ * Package `com.example.data.notifications` owns FCM payload routing, notification actions,
+ * and Android 12+ trampoline-free PendingIntent construction.
+ */
 object WesalNotificationHelper {
     const val CHANNEL_MESSAGES = "wesal_messages"
     const val CHANNEL_CALLS = "wesal_calls"
     const val CHANNEL_VOICE_PLAYBACK = "wesal_voice_playback"
     const val VOICE_PLAYBACK_NOTIFICATION_ID = 4091
-    const val ACTION_VOICE_TOGGLE = "com.example.action.VOICE_TOGGLE"
-    const val ACTION_VOICE_STOP = "com.example.action.VOICE_STOP"
-    const val ACTION_ACCEPT_CALL = "com.example.action.ACCEPT_CALL"
-    const val ACTION_DECLINE_CALL = "com.example.action.DECLINE_CALL"
+    const val ACTION_VOICE_TOGGLE = "com.wesal.messaging.action.VOICE_TOGGLE"
+    const val ACTION_VOICE_STOP = "com.wesal.messaging.action.VOICE_STOP"
+    const val ACTION_ACCEPT_CALL = "com.wesal.messaging.action.ACCEPT_CALL"
+    const val ACTION_DECLINE_CALL = "com.wesal.messaging.action.DECLINE_CALL"
 
     const val EXTRA_CHAT_ID = "extra_chat_id"
     const val EXTRA_MESSAGE_ID = "extra_message_id"
     const val EXTRA_CALL_ID = "extra_call_id"
     const val EXTRA_AUTO_ACCEPT = "extra_auto_accept"
+    const val EXTRA_EXPECTED_UID = "extra_expected_uid"
+    private const val MAX_SEEN_MESSAGE_IDS = 200
+    private const val MESSAGE_ID_BASE = 100_000
+    private const val MESSAGE_ID_SPAN = 1_000_000
+    private const val CALL_ID_BASE = 2_000_000
+    private const val CALL_ID_BUCKET_COUNT = 250_000
+    private const val MISSED_CALL_ID_BASE = 3_000_000
+    private const val MISSED_CALL_ID_SPAN = 1_000_000
+    private const val SYSTEM_ID_BASE = 4_000_000
+    private const val SYSTEM_ID_SPAN = 1_000_000
+    private const val INCOMING_CALL_TIMEOUT_MS = 65_000L
+
+    private val seenLock = Any()
+    private val seenMessageIds = object : LinkedHashMap<String, Boolean>(MAX_SEEN_MESSAGE_IDS, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean =
+            size > MAX_SEEN_MESSAGE_IDS
+    }
+    private val recentFcmChatAtMs = object : LinkedHashMap<String, Long>(MAX_SEEN_MESSAGE_IDS, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean =
+            size > MAX_SEEN_MESSAGE_IDS
+    }
+
+    internal fun markMessageSeenIfNew(messageId: String): Boolean {
+        val clean = messageId.trim()
+        if (clean.isEmpty()) return true
+        synchronized(seenLock) {
+            if (seenMessageIds.containsKey(clean)) return false
+            seenMessageIds[clean] = true
+            return true
+        }
+    }
+
+    internal fun recordFcmChatAlert(chatId: String, nowMs: Long = System.currentTimeMillis()) {
+        val clean = chatId.trim()
+        if (clean.isEmpty()) return
+        synchronized(seenLock) {
+            recentFcmChatAtMs[clean] = nowMs
+        }
+    }
+
+    internal fun wasFcmChatAlertRecentlyShown(
+        chatId: String,
+        windowMs: Long = 10_000L,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        val clean = chatId.trim()
+        if (clean.isEmpty()) return false
+        synchronized(seenLock) {
+            val prev = recentFcmChatAtMs[clean] ?: return false
+            return (nowMs - prev) in 0L..windowMs
+        }
+    }
+
+    internal fun clearSeenMessageIds() {
+        synchronized(seenLock) {
+            seenMessageIds.clear()
+            recentFcmChatAtMs.clear()
+        }
+    }
+
+    fun messageNotificationId(chatId: String, fallbackKey: String = ""): Int {
+        val seed = chatId.trim().ifEmpty { fallbackKey.trim().ifEmpty { "wesal_msg_default" } }
+        return MESSAGE_ID_BASE + ((seed.hashCode() and 0x7FFF_FFFF) % MESSAGE_ID_SPAN)
+    }
 
     fun callNotificationId(callId: String): Int =
-        30_000 + (callId.hashCode() and 0x0FFF_FFFF)
+        CALL_ID_BASE + (((callId.hashCode() and 0x7FFF_FFFF) % CALL_ID_BUCKET_COUNT) * 4)
+
+    fun missedCallNotificationId(callId: String): Int =
+        MISSED_CALL_ID_BASE + ((callId.hashCode() and 0x7FFF_FFFF) % MISSED_CALL_ID_SPAN)
+
+    fun systemNotificationId(seed: String): Int {
+        val clean = seed.trim().ifEmpty { "wesal_system_default" }
+        return SYSTEM_ID_BASE + ((clean.hashCode() and 0x7FFF_FFFF) % SYSTEM_ID_SPAN)
+    }
+
+    fun canUseFullScreenIntentSafely(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                ?: return false
+            return runCatching { mgr.canUseFullScreenIntent() }.getOrDefault(false)
+        }
+        return false
+    }
 
     @Volatile
     var activeChatId: String? = null
@@ -87,27 +175,49 @@ object WesalNotificationHelper {
         chatId: String,
         messageId: String = "",
         tonePreset: NotificationTonePreset = NotificationTonePreset.SYSTEM_DEFAULT,
+        expectedUid: String? = null,
+        isGroup: Boolean = false,
     ) {
         if (!hasNotificationPermission(context)) return
+        if (messageId.isNotBlank() && !markMessageSeenIfNew(messageId)) return
         ensureChannels(context)
+        val notifId = if (chatId.isNotBlank()) {
+            messageNotificationId(chatId)
+        } else {
+            systemNotificationId("${messageId}_${title}_${body}")
+        }
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_CHAT_ID, chatId)
             putExtra(EXTRA_MESSAGE_ID, messageId)
+            if (!expectedUid.isNullOrBlank()) putExtra(EXTRA_EXPECTED_UID, expectedUid)
         }
         val pendingIntent = PendingIntent.getActivity(
             context,
-            chatId.hashCode(),
+            notifId,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val publicNotification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
+            .setSmallIcon(R.drawable.ic_notification_wesal)
+            .setContentTitle("وصال")
+            .setContentText(if (isGroup) "رسالة جديدة في مجموعة" else "رسالة جديدة")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .build()
         val builder = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
             .setSmallIcon(R.drawable.ic_notification_wesal)
             .setContentTitle(title)
             .setContentText(body)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicNotification)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
+
+        if (isGroup && chatId.isNotBlank()) {
+            builder.setGroup("wesal_group_$chatId")
+        }
 
         if (tonePreset == NotificationTonePreset.SILENT) {
             builder.setSilent(true)
@@ -119,7 +229,7 @@ object WesalNotificationHelper {
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         ) {
             try {
-                NotificationManagerCompat.from(context).notify(chatId.hashCode(), notification)
+                NotificationManagerCompat.from(context).notify(notifId, notification)
             } catch (_: SecurityException) {
                 // Ignored if notification permission was revoked between check and notify
             }
@@ -131,6 +241,7 @@ object WesalNotificationHelper {
         callerName: String,
         isVideo: Boolean,
         callId: String,
+        expectedUid: String? = null,
     ) {
         if (callId.isBlank() || !hasNotificationPermission(context)) return
         ensureChannels(context)
@@ -141,6 +252,7 @@ object WesalNotificationHelper {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_CALL_ID, callId)
             putExtra(EXTRA_AUTO_ACCEPT, false)
+            if (!expectedUid.isNullOrBlank()) putExtra(EXTRA_EXPECTED_UID, expectedUid)
         }
         val contentPending = PendingIntent.getActivity(
             context,
@@ -149,11 +261,16 @@ object WesalNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val acceptIntent = Intent(context, CallNotificationActionReceiver::class.java).apply {
+        // Android 12+ (API 31+) blocks launching activities from a BroadcastReceiver notification trampoline.
+        val acceptIntent = Intent(context, MainActivity::class.java).apply {
             action = ACTION_ACCEPT_CALL
+            setPackage(context.packageName)
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_CALL_ID, callId)
+            putExtra(EXTRA_AUTO_ACCEPT, true)
+            if (!expectedUid.isNullOrBlank()) putExtra(EXTRA_EXPECTED_UID, expectedUid)
         }
-        val acceptPending = PendingIntent.getBroadcast(
+        val acceptPending = PendingIntent.getActivity(
             context,
             notifId + 1,
             acceptIntent,
@@ -162,7 +279,9 @@ object WesalNotificationHelper {
 
         val declineIntent = Intent(context, CallNotificationActionReceiver::class.java).apply {
             action = ACTION_DECLINE_CALL
+            setPackage(context.packageName)
             putExtra(EXTRA_CALL_ID, callId)
+            if (!expectedUid.isNullOrBlank()) putExtra(EXTRA_EXPECTED_UID, expectedUid)
         }
         val declinePending = PendingIntent.getBroadcast(
             context,
@@ -185,8 +304,9 @@ object WesalNotificationHelper {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
-            .setAutoCancel(true)
+            .setAutoCancel(false)
             .setOnlyAlertOnce(true)
+            .setTimeoutAfter(INCOMING_CALL_TIMEOUT_MS)
             .setContentIntent(contentPending)
             .setStyle(
                 NotificationCompat.CallStyle.forIncomingCall(
@@ -302,8 +422,62 @@ object WesalNotificationHelper {
         }
     }
 
+    fun showMissedCallNotification(
+        context: Context,
+        callerName: String,
+        isVideo: Boolean,
+        callId: String,
+        expectedUid: String? = null,
+    ) {
+        if (callId.isBlank() || !hasNotificationPermission(context)) return
+        ensureChannels(context)
+        val notifId = missedCallNotificationId(callId)
+        val displayCaller = callerName.ifBlank { "مستخدم وصال" }
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_CALL_ID, callId)
+            putExtra(EXTRA_AUTO_ACCEPT, false)
+            if (!expectedUid.isNullOrBlank()) putExtra(EXTRA_EXPECTED_UID, expectedUid)
+        }
+        val openPending = PendingIntent.getActivity(
+            context,
+            notifId,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val publicNotification = NotificationCompat.Builder(context, CHANNEL_CALLS)
+            .setSmallIcon(R.drawable.ic_notification_wesal)
+            .setContentTitle("وصال")
+            .setContentText("مكالمة فائتة")
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .build()
+        val subtitle = if (isVideo) "مكالمة فيديو فائتة" else "مكالمة صوتية فائتة"
+        val notification = NotificationCompat.Builder(context, CHANNEL_CALLS)
+            .setSmallIcon(R.drawable.ic_notification_wesal)
+            .setContentTitle(displayCaller)
+            .setContentText(subtitle)
+            .setCategory(NotificationCompat.CATEGORY_MISSED_CALL)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicNotification)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .setContentIntent(openPending)
+            .build()
+
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        ) {
+            try {
+                NotificationManagerCompat.from(context).notify(notifId, notification)
+            } catch (_: SecurityException) {
+                // Ignored if notification permission was revoked between check and notify
+            }
+        }
+    }
+
     fun cancelAllNotifications(context: Context) {
         activeChatId = null
+        clearSeenMessageIds()
         runCatching {
             NotificationManagerCompat.from(context).cancelAll()
         }

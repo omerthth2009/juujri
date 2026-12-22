@@ -9,6 +9,8 @@ import com.example.data.model.DirectoryUser
 import com.example.data.model.UsernameLookupState
 import com.example.data.model.UsernamePolicy
 import com.example.data.model.UsernameValidationResult
+import com.example.lifecycle.ErrorDomain
+import com.example.lifecycle.WesalCrashlytics
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
@@ -33,6 +35,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.tasks.await
+import java.util.concurrent.atomic.AtomicReference
 
 internal class ChatDirectoryDelegate(
     private val db: FirebaseFirestore,
@@ -99,6 +102,7 @@ internal class ChatDirectoryDelegate(
         val path = "directory/$targetUid"
         val flowKey = "$uid:$targetUid"
         val shared = sharedDirectoryFlows.getOrPut(flowKey) {
+            val flowRef = AtomicReference<SharedFlow<DirectoryUser?>?>(null)
             db.collection("directory").document(targetUid)
                 .observeSnapshotsOnBackground { snapshot ->
                     snapshot.toObject(
@@ -116,6 +120,13 @@ internal class ChatDirectoryDelegate(
                     }
                 }
                 .catch { error ->
+                    if (error is CancellationException) throw error
+                    // D-04: Evict dead/errored flow entry so future subscribers retry instead of
+                    // replaying a stale null negative cache entry.
+                    val self = flowRef.get()
+                    if (self == null || sharedDirectoryFlows[flowKey] === self) {
+                        sharedDirectoryFlows.remove(flowKey)
+                    }
                     if (auth.currentUser?.uid == uid) {
                         handleFirestoreError(error, OperationType.GET, path)
                     }
@@ -123,9 +134,10 @@ internal class ChatDirectoryDelegate(
                 }
                 .shareIn(
                     scope = repoCacheScope,
-                    started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 10_000L, replayExpirationMillis = 10_000L),
+                    started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 10_000L, replayExpirationMillis = 0L),
                     replay = 1,
                 )
+                .also { flowRef.set(it) }
         }
         emitAll(shared)
     }.distinctUntilChanged()
@@ -147,7 +159,7 @@ internal class ChatDirectoryDelegate(
             val resolved = coroutineScope {
                 batch.map { targetUid ->
                     async {
-                        runCatching {
+                        try {
                             val snap = FirestoreProvider.getDocumentWithCacheFallback(
                                 db.collection("directory").document(targetUid),
                                 timeoutMs = 1_800L,
@@ -157,7 +169,17 @@ internal class ChatDirectoryDelegate(
                                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE,
                             )
                             if (user != null) targetUid to user else null
-                        }.getOrNull()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            WesalCrashlytics.logWarning(
+                                domain = ErrorDomain.FIRESTORE,
+                                stage = "directory_batch_get_failed",
+                                message = "Failed fetching directory profile $targetUid",
+                                throwable = e,
+                            )
+                            null
+                        }
                     }
                 }.awaitAll()
             }

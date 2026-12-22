@@ -179,7 +179,7 @@ fun UnreadReminderBanner(
     val statusLabel = if (isDue) {
         "حان وقت التذكير"
     } else {
-        val fmt = java.text.SimpleDateFormat("d MMM • hh:mm a", java.util.Locale("ar"))
+        val fmt = java.text.SimpleDateFormat("d MMM • hh:mm a", java.util.Locale.forLanguageTag("ar"))
         "تذكير مجدول • ${fmt.format(java.util.Date(reminder.remindAtMillis))}"
     }
     val tint = if (isDue) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary

@@ -60,3 +60,11 @@ Verify consistency at any time:
 ```bash
 ./gradlew :app:validateBackendConfig
 ```
+
+---
+
+## 5. Phase 2 Client Networking & Verification Status
+- Both `SupabaseStorageRepository` (`media-gate` + signed URL transfers) and `IceServerRepository` (`turn-ice`) now share `WesalHttpClients` connection pooling, `ConnectionSpec.MODERN_TLS`, explicit call timeouts, `X-Idempotency-Key` headers, single forced Firebase token refresh on HTTP `401`, and bounded exponential backoff on transient failures (`408`/`429`/`5xx`/DNS/timeout — never retrying TLS or `401`/`403`/`404`).
+- Edge Function authorization tests (`node --test supabase/functions/media-gate/media_gate_authz.test.mjs supabase/functions/turn-ice/turn_ice_authz.test.mjs`) pass locally.
+- Live Supabase uploads/downloads and live TURN relay calls are **`NOT RUN`** in this offline build container.
+

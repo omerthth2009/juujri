@@ -157,17 +157,25 @@ class WesalDomainModelsTest {
     }
 
     @Test
-    fun `username policy supports 3-char handles, normalizes case, and detects username queries`() {
-        assertEquals(3, UsernamePolicy.MIN_LENGTH)
+    fun `username policy enforces 4-char minimum for new claims while preserving legacy 3-char handles`() {
+        assertEquals(4, UsernamePolicy.MIN_LENGTH)
+        assertEquals(3, UsernamePolicy.LEGACY_MIN_LENGTH)
 
-        val validThree = UsernamePolicy.validate("@Ali")
-        assertTrue(validThree is UsernameValidationResult.Valid)
-        val validParsed = validThree as UsernameValidationResult.Valid
-        assertEquals("Ali", validParsed.username)
-        assertEquals("ali", validParsed.normalizedUsername)
-
+        // New claims require at least 4 characters.
         assertTrue(UsernamePolicy.validate("ab") is UsernameValidationResult.Invalid)
-        assertTrue(UsernamePolicy.validate("123") is UsernameValidationResult.Invalid)
+        assertTrue(UsernamePolicy.validate("@Ali") is UsernameValidationResult.Invalid)
+        assertTrue(UsernamePolicy.validate("1234") is UsernameValidationResult.Invalid)
+
+        val validFour = UsernamePolicy.validate("@Alix")
+        assertTrue(validFour is UsernameValidationResult.Valid)
+        val validParsed = validFour as UsernameValidationResult.Valid
+        assertEquals("Alix", validParsed.username)
+        assertEquals("alix", validParsed.normalizedUsername)
+
+        // Existing legacy 3-char handles remain valid without silent modification.
+        assertTrue(UsernamePolicy.validateExisting("@Ali") is UsernameValidationResult.Valid)
+        assertTrue(UsernamePolicy.isValidExistingUsername("ali"))
+        assertFalse(UsernamePolicy.isValidExistingUsername("ab"))
 
         assertTrue(UsernamePolicy.looksLikeUsernameQuery("@ali"))
         assertTrue(UsernamePolicy.looksLikeUsernameQuery("ali"))

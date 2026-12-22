@@ -39,49 +39,6 @@ val Icons.Rounded.Security: ImageVector
         }
         return _security!!
     }
-private var _splitscreen: ImageVector? = null
-
-val Icons.Rounded.Splitscreen: ImageVector
-    get() {
-        _splitscreen?.let { return it }
-        _splitscreen = materialIcon(name = "Rounded.Splitscreen") {
-            materialPath {
-                moveTo(18.0f, 4.0f)
-                verticalLineToRelative(5.0f)
-                horizontalLineTo(6.0f)
-                verticalLineTo(4.0f)
-                horizontalLineTo(18.0f)
-                close()
-                moveTo(18.0f, 2.0f)
-                horizontalLineTo(6.0f)
-                curveTo(4.9f, 2.0f, 4.0f, 2.9f, 4.0f, 4.0f)
-                verticalLineToRelative(5.0f)
-                curveToRelative(0.0f, 1.1f, 0.9f, 2.0f, 2.0f, 2.0f)
-                horizontalLineToRelative(12.0f)
-                curveToRelative(1.1f, 0.0f, 2.0f, -0.9f, 2.0f, -2.0f)
-                verticalLineTo(4.0f)
-                curveTo(20.0f, 2.9f, 19.1f, 2.0f, 18.0f, 2.0f)
-                close()
-                moveTo(18.0f, 15.0f)
-                verticalLineToRelative(5.0f)
-                horizontalLineTo(6.0f)
-                verticalLineToRelative(-5.0f)
-                horizontalLineTo(18.0f)
-                close()
-                moveTo(18.0f, 13.0f)
-                horizontalLineTo(6.0f)
-                curveToRelative(-1.1f, 0.0f, -2.0f, 0.9f, -2.0f, 2.0f)
-                verticalLineToRelative(5.0f)
-                curveToRelative(0.0f, 1.1f, 0.9f, 2.0f, 2.0f, 2.0f)
-                horizontalLineToRelative(12.0f)
-                curveToRelative(1.1f, 0.0f, 2.0f, -0.9f, 2.0f, -2.0f)
-                verticalLineToRelative(-5.0f)
-                curveTo(20.0f, 13.9f, 19.1f, 13.0f, 18.0f, 13.0f)
-                close()
-            }
-        }
-        return _splitscreen!!
-    }
 private var _stop: ImageVector? = null
 
 val Icons.Rounded.Stop: ImageVector

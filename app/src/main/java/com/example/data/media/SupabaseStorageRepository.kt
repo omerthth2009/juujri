@@ -1,6 +1,8 @@
 package com.example.data.media
 
 import com.example.BuildConfig
+import com.example.core.error.WesalErrorMapper
+import com.example.data.network.WesalHttpClients
 import com.example.lifecycle.ErrorDomain
 import com.example.lifecycle.WesalCrashlytics
 import com.google.firebase.Firebase
@@ -13,6 +15,7 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -25,7 +28,6 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -42,8 +44,11 @@ data class SupabaseStorageConfig(
         val key = anonKey.trim()
         if (url.isBlank() || key.isBlank()) return false
         if (url.endsWith("_DEFAULT_VALUE") || key.endsWith("_DEFAULT_VALUE")) return false
-        return url.startsWith("https://") ||
-            (allowHttpForTest && (url.startsWith("http://127.0.0.1") || url.startsWith("http://localhost")))
+        val parsed = url.toHttpUrlOrNull() ?: return false
+        if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty() || parsed.host.isBlank()) return false
+        val host = parsed.host.lowercase()
+        return parsed.scheme.equals("https", ignoreCase = true) ||
+            (allowHttpForTest && parsed.scheme.equals("http", ignoreCase = true) && (host == "127.0.0.1" || host == "localhost"))
     }
 
     fun mediaGateUrl(): String = "$normalizedBaseUrl/functions/v1/media-gate"
@@ -303,7 +308,14 @@ class SupabaseStorageRepository(
             destFile.parentFile?.mkdirs()
 
             var lastError: Throwable? = null
-            val directUrl = mediaUrl?.trim()?.takeIf { it.startsWith("https://") || (configProvider().allowHttpForTest && it.startsWith("http://")) }
+            val cfg = configProvider()
+            val directUrl = mediaUrl?.trim()?.takeIf {
+                WesalHttpClients.isAllowedSupabaseMediaUrl(
+                    rawUrl = it,
+                    configuredBaseUrl = cfg.normalizedBaseUrl,
+                    allowHttpForTest = cfg.allowHttpForTest,
+                )
+            }
             if (directUrl != null) {
                 try {
                     streamGetToFile(directUrl, destFile, operationId)
@@ -507,11 +519,19 @@ class SupabaseStorageRepository(
             throw SupabaseAccessDeniedException(401, "جلسة تسجيل الدخول منتهية، يرجى إعادة تسجيل الدخول")
         }
 
-        var response = executeGatePost(cfg, token, payload, operationId)
+        suspend fun postWithRetry(bearerToken: String): Pair<Int, String> =
+            WesalHttpClients.executeWithBackoff(
+                maxRetries = 2,
+                shouldRetryResult = { (code, _) -> WesalHttpClients.isRetryableHttpCode(code) },
+            ) {
+                executeGatePost(cfg, bearerToken, payload, operationId)
+            }
+
+        var response = postWithRetry(token)
         if (response.first == 401) {
             val refreshedToken = runCatching { firebaseTokenProvider(true) }.getOrNull()
             if (!refreshedToken.isNullOrBlank() && refreshedToken != token) {
-                response = executeGatePost(cfg, refreshedToken, payload, operationId)
+                response = postWithRetry(refreshedToken)
             }
         }
 
@@ -564,11 +584,14 @@ class SupabaseStorageRepository(
             .header("X-Firebase-Auth", "Bearer $firebaseToken")
             .header("Content-Type", "application/json")
             .post(body)
+        WesalHttpClients.sanitizeIdempotencyKey(operationId)?.let { idempKey ->
+            reqBuilder.header(WesalHttpClients.HEADER_IDEMPOTENCY_KEY, idempKey)
+        }
         if (!anonKey.startsWith("sb_publishable_")) {
             reqBuilder.header("Authorization", "Bearer $anonKey")
         }
         val req = reqBuilder.build()
-        val call = okHttpClient.newCall(req)
+        val call = clientFor(req.url.toString()).newCall(req)
         if (!operationId.isNullOrBlank()) {
             if (operationId in cancelledOperations) {
                 call.cancel()
@@ -607,7 +630,7 @@ class SupabaseStorageRepository(
             .header("x-upsert", "true")
             .put(body)
             .build()
-        val call = okHttpClient.newCall(req)
+        val call = clientFor(signedUrl).newCall(req)
         if (!operationId.isNullOrBlank()) {
             if (operationId in cancelledOperations) {
                 call.cancel()
@@ -641,7 +664,7 @@ class SupabaseStorageRepository(
     ) {
         val tmp = File(destFile.parentFile, "${destFile.name}.${System.nanoTime()}.tmp")
         val req = Request.Builder().url(url).get().build()
-        val call = okHttpClient.newCall(req)
+        val call = clientFor(url).newCall(req)
         if (!operationId.isNullOrBlank()) {
             activeCalls[operationId] = call
         }
@@ -659,9 +682,18 @@ class SupabaseStorageRepository(
                 body.byteStream().use { input ->
                     FileOutputStream(tmp).use { output ->
                         val buffer = ByteArray(64 * 1024)
+                        var zeroReadCount = 0
                         while (true) {
                             val read = input.read(buffer)
-                            if (read <= 0) break
+                            if (read == -1) break
+                            if (read == 0) {
+                                zeroReadCount++
+                                if (zeroReadCount > 32) {
+                                    throw IOException("Download stream stalled returning 0 bytes")
+                                }
+                                continue
+                            }
+                            zeroReadCount = 0
                             output.write(buffer, 0, read)
                         }
                         output.flush()
@@ -672,10 +704,9 @@ class SupabaseStorageRepository(
                 runCatching { tmp.delete() }
                 throw SupabaseNetworkException(null, "فشل حفظ الملف الذي تم تنزيله")
             }
-            if (destFile.exists()) destFile.delete()
-            if (!tmp.renameTo(destFile)) {
-                tmp.copyTo(destFile, overwrite = true)
-                tmp.delete()
+            MediaCompressor.safeReplaceFile(tmp, destFile).getOrElse { err ->
+                runCatching { tmp.delete() }
+                throw err
             }
         } catch (t: Throwable) {
             runCatching { tmp.delete() }
@@ -715,23 +746,42 @@ class SupabaseStorageRepository(
 
     private fun resolveStorageUrl(cfg: SupabaseStorageConfig, rawUrl: String): String {
         val trimmed = rawUrl.trim()
-        if (trimmed.startsWith("https://") || (cfg.allowHttpForTest && trimmed.startsWith("http://"))) {
-            return trimmed
+        val candidate = if (trimmed.startsWith("https://", ignoreCase = true) ||
+            trimmed.startsWith("http://", ignoreCase = true)
+        ) {
+            trimmed
+        } else {
+            val base = cfg.normalizedBaseUrl
+            when {
+                trimmed.startsWith("/storage/v1") -> "$base$trimmed"
+                trimmed.startsWith("/") -> "$base/storage/v1$trimmed"
+                else -> "$base/storage/v1/$trimmed"
+            }
         }
-        val base = cfg.normalizedBaseUrl
-        return when {
-            trimmed.startsWith("/storage/v1") -> "$base$trimmed"
-            trimmed.startsWith("/") -> "$base/storage/v1$trimmed"
-            else -> "$base/storage/v1/$trimmed"
+        if (!WesalHttpClients.isAllowedSupabaseMediaUrl(candidate, cfg.normalizedBaseUrl, cfg.allowHttpForTest)) {
+            throw SupabaseAccessDeniedException(403, "رابط التخزين السحابي غير موثوق أو خارج النطاق المصرّح به")
         }
+        return candidate
+    }
+
+    private fun clientFor(url: String): OkHttpClient {
+        if (okHttpClient !== WesalHttpClients.mediaTransferClient) return okHttpClient
+        val allowLoopbackHttp = configProvider().allowHttpForTest &&
+            (url.startsWith("http://127.0.0.1") || url.startsWith("http://localhost"))
+        return WesalHttpClients.mediaTransferClientFor(allowLoopbackHttp)
     }
 
     private fun mapToStorageException(error: Throwable): Throwable {
         if (error is CancellationException || error is SupabaseStorageException) return error
-        if (error is IOException) {
-            return SupabaseNetworkException(null, "انقطع الاتصال بالشبكة أثناء نقل الملف", error)
+        val mapped = WesalErrorMapper.map(
+            error = error,
+            fallbackAr = "تعذر إتمام عملية التخزين السحابي",
+        )
+        return if (mapped.isSecurityFailure) {
+            SupabaseAccessDeniedException(403, mapped.messageAr, error)
+        } else {
+            SupabaseNetworkException(null, mapped.messageAr, error)
         }
-        return SupabaseNetworkException(null, error.localizedMessage ?: "تعذر إتمام عملية التخزين السحابي", error)
     }
 
     private class ProgressFileRequestBody(
@@ -749,9 +799,18 @@ class SupabaseStorageRepository(
             var lastReported = -1L
             val total = contentLength().coerceAtLeast(0L)
             file.inputStream().use { input ->
+                var zeroReadCount = 0
                 while (true) {
                     val read = input.read(buffer)
                     if (read == -1) break
+                    if (read == 0) {
+                        zeroReadCount++
+                        if (zeroReadCount > 32) {
+                            throw IOException("Upload source stream stalled returning 0 bytes")
+                        }
+                        continue
+                    }
+                    zeroReadCount = 0
                     sink.write(buffer, 0, read)
                     uploaded += read
                     if (lastReported < 0L || uploaded == total || uploaded - lastReported >= 24 * 1024L) {
@@ -803,11 +862,7 @@ class SupabaseStorageRepository(
             return clean
         }
 
-        private fun defaultOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
-            .writeTimeout(120, TimeUnit.SECONDS)
-            .build()
+        private fun defaultOkHttpClient(): OkHttpClient = WesalHttpClients.mediaTransferClient
 
         private fun defaultFirebaseTokenProvider(
             auth: FirebaseAuth = Firebase.auth,

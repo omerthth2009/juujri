@@ -135,8 +135,9 @@ private fun WesalOrbPulseCanvas(
     modifier: Modifier = Modifier,
 ) {
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    val shouldAnimate = animated && lifecycleState.isAtLeast(Lifecycle.State.STARTED)
-    val scale = if (shouldAnimate) {
+    val reducedMotion = com.example.ui.theme.LocalWesalReducedMotion.current
+    val shouldAnimate = animated && !reducedMotion && lifecycleState.isAtLeast(Lifecycle.State.STARTED)
+    val scaleState = if (shouldAnimate) {
         val transition = rememberInfiniteTransition(label = "wesal_orb_pulse")
         transition.animateFloat(
             initialValue = 0.88f,
@@ -146,12 +147,12 @@ private fun WesalOrbPulseCanvas(
                 repeatMode = RepeatMode.Reverse,
             ),
             label = "orb_scale",
-        ).value
+        )
     } else {
-        1f
+        remember { androidx.compose.runtime.mutableFloatStateOf(1f) }
     }
     Canvas(modifier = modifier) {
-        val r = size.minDimension * 0.24f * scale
+        val r = size.minDimension * 0.24f * scaleState.value
         drawCircle(
             color = coreColor.copy(alpha = 0.22f),
             radius = r * 1.55f,

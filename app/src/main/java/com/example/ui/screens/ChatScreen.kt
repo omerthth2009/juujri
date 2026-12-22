@@ -604,14 +604,12 @@ fun ChatScreenContent(
                                         val nextNewDay = next == null || !isSameMessageDay(message, next)
                                         val isFirstInCluster = newDay || prev.senderId != message.senderId
                                         val isLastInCluster = nextNewDay || next.senderId != message.senderId
+                                        val reducedMotion = com.example.ui.theme.LocalWesalReducedMotion.current
                                         Column(
                                             modifier = Modifier.animateItem(
-                                                fadeInSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                                placementSpec = spring(
-                                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                                    stiffness = Spring.StiffnessMediumLow,
-                                                ),
-                                                fadeOutSpec = tween(140),
+                                                fadeInSpec = com.example.ui.theme.WesalMotion.itemFadeInSpec(reducedMotion),
+                                                placementSpec = com.example.ui.theme.WesalMotion.itemPlacementSpec(reducedMotion),
+                                                fadeOutSpec = com.example.ui.theme.WesalMotion.itemFadeOutSpec(reducedMotion),
                                             ),
                                         ) {
                                             if (newDay) {
@@ -954,6 +952,10 @@ private fun ChatScreenMessageBubble(
         if (message.pendingSync) "الآن" else ""
     }
 
+    val sentBubbleBrush = remember(glass.sentBubbleStart, glass.sentBubbleEnd) {
+        Brush.linearGradient(colors = listOf(glass.sentBubbleStart, glass.sentBubbleEnd))
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -966,9 +968,7 @@ private fun ChatScreenMessageBubble(
                 .clip(bubbleShape)
                 .then(
                     if (isMine) {
-                        Modifier.background(
-                            Brush.linearGradient(colors = listOf(glass.sentBubbleStart, glass.sentBubbleEnd))
-                        )
+                        Modifier.background(sentBubbleBrush)
                     } else {
                         Modifier
                             .background(glass.receivedBubble)

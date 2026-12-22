@@ -33,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -99,27 +100,33 @@ fun WesalProfileBadgeIcon(
             .then(interactiveModifier),
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val brush = Brush.linearGradient(
-                colors = listOf(startColor, endColor),
-                start = Offset(0f, 0f),
-                end = Offset(this.size.width, this.size.height),
-            )
-            when (badge) {
-                ProfileBadgePreset.NONE -> Unit
-                ProfileBadgePreset.VERIFIED_CHECK -> drawTelegramVerifiedSeal(brush)
-                ProfileBadgePreset.PREMIUM_STAR -> drawTelegramPremiumStar(brush)
-                ProfileBadgePreset.CROWN_GOLD -> drawRoyalCrown(brush)
-                ProfileBadgePreset.DIAMOND_GEM -> drawFacetedDiamond(brush)
-                ProfileBadgePreset.FLAME_STREAK -> drawFlameBadge(brush)
-                ProfileBadgePreset.HEART_PULSE -> drawHeartBadge(brush)
-                ProfileBadgePreset.BOLT_FLASH -> drawBoltBadge(brush)
-                ProfileBadgePreset.CRESCENT_NIGHT -> drawCrescentBadge(brush)
-                ProfileBadgePreset.ROCKET_PRO -> drawRocketBadge(brush)
-                ProfileBadgePreset.SHIELD_TRUST -> drawShieldBadge(brush)
-                ProfileBadgePreset.COFFEE_CHILL -> drawCoffeeBadge(brush)
-            }
-        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val brush = Brush.linearGradient(
+                        colors = listOf(startColor, endColor),
+                        start = Offset(0f, 0f),
+                        end = Offset(this.size.width, this.size.height),
+                    )
+                    onDrawBehind {
+                        when (badge) {
+                            ProfileBadgePreset.NONE -> Unit
+                            ProfileBadgePreset.VERIFIED_CHECK -> drawTelegramVerifiedSeal(brush)
+                            ProfileBadgePreset.PREMIUM_STAR -> drawTelegramPremiumStar(brush)
+                            ProfileBadgePreset.CROWN_GOLD -> drawRoyalCrown(brush)
+                            ProfileBadgePreset.DIAMOND_GEM -> drawFacetedDiamond(brush)
+                            ProfileBadgePreset.FLAME_STREAK -> drawFlameBadge(brush)
+                            ProfileBadgePreset.HEART_PULSE -> drawHeartBadge(brush)
+                            ProfileBadgePreset.BOLT_FLASH -> drawBoltBadge(brush)
+                            ProfileBadgePreset.CRESCENT_NIGHT -> drawCrescentBadge(brush)
+                            ProfileBadgePreset.ROCKET_PRO -> drawRocketBadge(brush)
+                            ProfileBadgePreset.SHIELD_TRUST -> drawShieldBadge(brush)
+                            ProfileBadgePreset.COFFEE_CHILL -> drawCoffeeBadge(brush)
+                        }
+                    }
+                },
+        )
     }
 }
 

@@ -10,6 +10,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import com.example.data.ai.ensureAppCheckConfigured
 import com.example.data.firestore.FirestoreProvider
 import com.example.data.media.SupabaseAccessDeniedException
 import com.example.data.media.SupabaseBadRequestException
@@ -19,7 +20,6 @@ import com.example.data.media.SupabaseStorageException
 import com.example.data.model.OutboxMessage
 import com.example.data.model.OutboxStatus
 import com.example.data.preferences.ThemePreferencesRepository
-import com.example.data.repository.ChatRepository
 import com.example.lifecycle.ErrorDomain
 import com.example.lifecycle.WesalCrashlytics
 import com.google.firebase.Firebase
@@ -37,6 +37,12 @@ data class OutboxProcessingResult(
     val earliestNextRetryAtMillis: Long? = null,
 )
 
+/**
+ * Background WorkManager queue execution and retry classification layer.
+ *
+ * Package `com.example.data.work` handles durable deferred delivery (`MessageOutboxWorker`),
+ * scheduled sends (`ScheduledMessageWorker`), and cloud backups (`CloudBackupWorker`).
+ */
 object OutboxRetryClassifier {
 
     fun isRetryableFailure(error: Throwable): Boolean {
@@ -131,6 +137,7 @@ class MessageOutboxWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
+        ensureAppCheckConfigured(applicationContext)
         val uid = Firebase.auth.currentUser?.uid ?: return Result.success()
         val expectedUid = inputData.getString(KEY_EXPECTED_UID)?.takeIf { it.isNotBlank() }
             ?: return Result.success()
@@ -164,6 +171,7 @@ class MessageOutboxWorker(
                 MessageOutboxScheduler.scheduleDelayedFlush(
                     context = applicationContext,
                     delayMillis = delayMs,
+                    expectedUid = expectedUid,
                 )
             }
 
@@ -204,9 +212,16 @@ class MessageOutboxWorker(
 
 object MessageOutboxScheduler {
     const val UNIQUE_FLUSH_WORK_NAME = "wesal_outbox_flush"
+    const val UNIQUE_FLUSH_ITEM_PREFIX = "wesal_outbox_item_"
     const val UNIQUE_DELAYED_RETRY_WORK_NAME = "wesal_outbox_delayed_retry"
     const val TAG_OUTBOX = "wesal_message_outbox"
     private const val BACKOFF_SECONDS = 15L
+    private val WORK_NAME_SANITIZER = Regex("[^A-Za-z0-9_\\-]")
+
+    fun flushWorkName(outboxId: String?): String {
+        val cleanId = outboxId?.trim()?.takeIf { it.isNotEmpty() } ?: return UNIQUE_FLUSH_WORK_NAME
+        return "$UNIQUE_FLUSH_ITEM_PREFIX${cleanId.replace(WORK_NAME_SANITIZER, "_").take(100)}"
+    }
 
     fun enqueueFlush(
         context: Context,
@@ -217,9 +232,10 @@ object MessageOutboxScheduler {
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
 
+        val cleanOutboxId = outboxId?.trim()?.takeIf { it.isNotEmpty() }
         val cleanUid = expectedUid?.takeIf { it.isNotBlank() }
         val pairs = buildList {
-            if (!outboxId.isNullOrBlank()) add(MessageOutboxWorker.KEY_OUTBOX_ID to outboxId)
+            if (cleanOutboxId != null) add(MessageOutboxWorker.KEY_OUTBOX_ID to cleanOutboxId)
             if (cleanUid != null) add(MessageOutboxWorker.KEY_EXPECTED_UID to cleanUid)
         }.toTypedArray()
         val input = workDataOf(*pairs)
@@ -233,8 +249,8 @@ object MessageOutboxScheduler {
 
         runCatching {
             WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
-                uniqueWorkName = UNIQUE_FLUSH_WORK_NAME,
-                existingWorkPolicy = ExistingWorkPolicy.REPLACE,
+                uniqueWorkName = flushWorkName(cleanOutboxId),
+                existingWorkPolicy = ExistingWorkPolicy.KEEP,
                 request = request,
             )
         }
@@ -273,7 +289,11 @@ object MessageOutboxScheduler {
         }
     }
 
-    fun syncPending(context: Context, items: List<OutboxMessage>) {
+    fun syncPending(
+        context: Context,
+        items: List<OutboxMessage>,
+        expectedUid: String? = runCatching { Firebase.auth.currentUser?.uid }.getOrNull(),
+    ) {
         val now = System.currentTimeMillis()
         val retryable = items.filter {
             val status = it.resolvedStatus()
@@ -283,16 +303,21 @@ object MessageOutboxScheduler {
 
         val readyNow = retryable.any { it.nextRetryAtMillis <= now }
         if (readyNow) {
-            enqueueFlush(context)
+            enqueueFlush(context, expectedUid = expectedUid)
         } else {
             val nextAt = retryable.minOf { it.nextRetryAtMillis }
-            scheduleDelayedFlush(context, (nextAt - now).coerceAtLeast(5_000L))
+            scheduleDelayedFlush(
+                context = context,
+                delayMillis = (nextAt - now).coerceAtLeast(5_000L),
+                expectedUid = expectedUid,
+            )
         }
     }
 
     fun cancelAll(context: Context) {
         runCatching {
             val wm = WorkManager.getInstance(context.applicationContext)
+            wm.cancelAllWorkByTag(TAG_OUTBOX)
             wm.cancelUniqueWork(UNIQUE_FLUSH_WORK_NAME)
             wm.cancelUniqueWork(UNIQUE_DELAYED_RETRY_WORK_NAME)
         }

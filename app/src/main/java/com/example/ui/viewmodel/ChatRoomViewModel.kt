@@ -40,6 +40,7 @@ import com.example.data.repository.ChatRepository
 import com.example.ui.theme.AppAccentPalette
 import com.example.ui.theme.BubbleStylePreset
 import com.example.ui.theme.WallpaperPreset
+import com.example.ui.theme.WesalThemeMode
 import com.example.ui.viewmodel.chatroom.ChatRoomAiCoordinator
 import com.example.ui.viewmodel.chatroom.ChatRoomModerationAndActivitiesDelegate
 import com.example.ui.viewmodel.chatroom.ChatRoomOutboxCoordinator
@@ -545,6 +546,10 @@ class ChatRoomViewModel(
     val globalAccentPalette: StateFlow<AppAccentPalette> = (themePreferencesRepository?.accentPaletteFlow
         ?: flowOf(AppAccentPalette.SOFT_DARK_GLASS))
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AppAccentPalette.SOFT_DARK_GLASS)
+
+    val themeMode: StateFlow<WesalThemeMode> = (themePreferencesRepository?.themeModeFlow
+        ?: flowOf(WesalThemeMode.AUTO))
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), WesalThemeMode.AUTO)
 
     val bubbleStyle: StateFlow<BubbleStylePreset> = (themePreferencesRepository?.bubbleStyleFlow
         ?: flowOf(BubbleStylePreset.GLASS_PILL))
@@ -1082,8 +1087,9 @@ class ChatRoomViewModel(
         outboxCoordinator.stagePickedMediaUris(uris, forcedKind)
     fun removeStagedAttachment(localId: String) = outboxCoordinator.removeStagedAttachment(localId)
     fun clearStagedAttachments(deleteFiles: Boolean = true) = outboxCoordinator.clearStagedAttachments(deleteFiles)
-    fun sendStagedMediaAttachments(caption: String, ephemeral: Boolean = false, onQueuedAll: () -> Unit = {}) =
+    fun sendStagedMediaAttachments(caption: String, ephemeral: Boolean = false, onQueuedAll: () -> Unit = {}) {
         outboxCoordinator.sendStagedMediaAttachments(caption, ephemeral, onQueuedAll)
+    }
 
     override fun onCleared() {
         super.onCleared()
@@ -1258,12 +1264,14 @@ class ChatRoomViewModel(
             }
             val stagedFile = withContext(Dispatchers.IO) {
                 runCatching {
-                    val bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
-                    if (bytes.isEmpty()) return@runCatching null
                     val dir = File(ctx.cacheDir, "voice_recordings").apply { mkdirs() }
-                    File(dir, "voice_staged_${System.currentTimeMillis()}.m4a").apply {
-                        writeBytes(bytes)
-                    }
+                    val target = File(dir, "voice_staged_${System.currentTimeMillis()}.m4a")
+                    val raw = java.io.ByteArrayInputStream(base64.trim().toByteArray(Charsets.US_ASCII))
+                    com.example.data.media.MediaCompressor.writeStreamAtomicallyToFile(target) { out ->
+                        android.util.Base64InputStream(raw, android.util.Base64.DEFAULT).use { decoded ->
+                            com.example.data.media.MediaCompressor.streamCopyWithCancellation(decoded, out, bufferSize = 16 * 1024)
+                        }
+                    }.getOrThrow().takeIf { it.exists() && it.length() > 0L }
                 }.getOrNull()
             }
             if (stagedFile == null || !stagedFile.exists() || stagedFile.length() <= 0L) {
@@ -1365,12 +1373,24 @@ class ChatRoomViewModel(
     }
 
     fun sendStagedFile(staged: StagedChatFile) {
+        val ownerOk = (staged.ownerUid.isBlank() || staged.ownerUid == currentUserId) &&
+            com.example.data.media.ChatMediaManager.isPathOwnedByAccount(
+                filePath = staged.stagedFilePath,
+                ownerUid = currentUserId,
+                allowLegacyFlat = staged.ownerUid.isBlank(),
+            )
+        if (!ownerOk) {
+            viewModelScope.launch {
+                _events.emit("تعذر إرسال ملف لا يخص الحساب الحالي")
+            }
+            return
+        }
         val reply = _replyingTo.value
         clearTypingNow()
         viewModelScope.launch {
             outboxCoordinator.setMediaSending(true)
             try {
-                var queuedOk = false
+                var queuedResult: Boolean? = null
                 outboxCoordinator.enqueueAndDispatchOutbox(
                     type = MessageType.FILE,
                     text = "",
@@ -1381,10 +1401,14 @@ class ChatRoomViewModel(
                     replyToId = reply?.id?.takeIf { it.isNotBlank() },
                     replyPreview = reply?.let { buildReplyPreview(it) },
                     clearReplyAndDraftOnQueue = true,
-                    onQueued = { queued -> queuedOk = queued },
+                    onQueued = { queued -> queuedResult = queued },
                 )
-                if (!queuedOk) {
-                    com.example.data.media.ChatMediaManager.cleanupStagedFiles(staged.stagedFilePath, null)
+                if (queuedResult == false) {
+                    com.example.data.media.ChatMediaManager.cleanupStagedFilesIfUnreferenced(
+                        stagedFilePath = staged.stagedFilePath,
+                        thumbnailFilePath = null,
+                        protectedPaths = outboxCoordinator.protectedStagedPaths(),
+                    )
                 }
             } finally {
                 outboxCoordinator.setMediaSending(false)

@@ -172,7 +172,7 @@ class AccountIsolationSecurityTest {
         ): Result<String> = Result.success(rawUsername)
 
         override suspend fun registerDeviceSession(sessionId: String): Result<Unit> = Result.success(Unit)
-        override suspend fun syncFcmToken() {}
+        override suspend fun syncFcmToken(expectedUid: String?) {}
         override suspend fun prepareForSignOut(uid: String) {}
     }
 

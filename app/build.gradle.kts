@@ -10,7 +10,6 @@ import javax.xml.parsers.DocumentBuilderFactory
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
-  alias(libs.plugins.google.devtools.ksp)
   alias(libs.plugins.secrets)
   alias(libs.plugins.google.services)
   alias(libs.plugins.firebase.crashlytics)
@@ -147,6 +146,16 @@ android {
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
+      val localEnvForDebug = Properties().apply {
+        val f = rootProject.file(".env")
+        if (f.exists() && f.isFile) f.inputStream().use { load(it) }
+      }
+      val debugAppCheckToken = (
+        System.getenv("FIREBASE_APPCHECK_DEBUG_TOKEN")?.trim().orEmpty()
+          .ifEmpty { localEnvForDebug.getProperty("FIREBASE_APPCHECK_DEBUG_TOKEN")?.trim().orEmpty() }
+      )
+      val escapedDebugToken = debugAppCheckToken.replace("\\", "\\\\").replace("\"", "\\\"")
+      buildConfigField("String", "FIREBASE_APPCHECK_DEBUG_TOKEN", "\"$escapedDebugToken\"")
     }
   }
   compileOptions {
@@ -157,7 +166,12 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all { it.jvmArgs("-Xmx1536m") }
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
@@ -212,7 +226,6 @@ val validateBackendConfigTask = tasks.register("validateBackendConfig") {
     val expectedSupabaseRef = "fdljfaohfwlqdcroxpen"
     val expectedSupabaseUrl = "https://fdljfaohfwlqdcroxpen.supabase.co"
     val expectedSupabasePublishableKey = "sb_publishable_HtPkF9lBmXfhqV1LhQH4cw_JLu61cFq"
-    val legacyDebugSha1 = "555fdbbfbaa7a9947f042a9273da4aebf8c62dc4"
     var activeDebugSha1: String? = null
     var activeDebugSha1Colon: String? = null
     var activeDebugSha256Colon: String? = null
@@ -306,7 +319,10 @@ val validateBackendConfigTask = tasks.register("validateBackendConfig") {
             errors += "google-services.json is missing Web OAuth client_type=3 with ID '$expectedWebClientId'."
           }
           val registeredSha1s = oauthClients
-            .filter { (it["client_type"] as? Number)?.toInt() == 1 }
+            .filter { entry ->
+              (entry["client_type"] as? Number)?.toInt() == 1 &&
+                (entry["android_info"] as? Map<String, Any?>)?.get("package_name")?.toString() == expectedPackageName
+            }
             .mapNotNull { entry ->
               @Suppress("UNCHECKED_CAST")
               val ai = entry["android_info"] as? Map<String, Any?>
@@ -314,17 +330,12 @@ val validateBackendConfigTask = tasks.register("validateBackendConfig") {
             }
           val expectedSha1 = activeDebugSha1
           when {
-            expectedSha1 != null && expectedSha1 in registeredSha1s -> Unit
-            expectedSha1 != null && legacyDebugSha1 in registeredSha1s -> {
-              warnings += "Active debug.keystore SHA-1 ($activeDebugSha1Colon / SHA-256: $activeDebugSha256Colon) " +
-                "is not yet registered in app/google-services.json (found: $registeredSha1s). " +
-                "Add it in Firebase Console -> $expectedFirebaseProjectId -> $expectedPackageName and update app/google-services.json."
+            expectedSha1 == null -> {
+              errors += "Unable to read active debug keystore SHA-1 from debug.keystore or debug.keystore.base64."
             }
-            expectedSha1 != null -> {
-              errors += "Active debug keystore SHA-1 ($activeDebugSha1Colon) is missing from app/google-services.json oauth_client[client_type=1] (found: $registeredSha1s)."
-            }
-            legacyDebugSha1 !in registeredSha1s -> {
-              errors += "Debug keystore SHA-1 ($legacyDebugSha1) is missing from app/google-services.json oauth_client[client_type=1] (found: $registeredSha1s)."
+            expectedSha1 !in registeredSha1s -> {
+              errors += "Active debug keystore SHA-1 ($activeDebugSha1Colon / SHA-256: $activeDebugSha256Colon) " +
+                "is missing from app/google-services.json oauth_client[client_type=1] for package '$expectedPackageName' (found: $registeredSha1s)."
             }
           }
         }
@@ -536,11 +547,12 @@ dependencies {
   implementation(libs.coil.compose)
   implementation(libs.lottie.compose)
   implementation(libs.haze)
-  implementation(libs.haze.materials)
-  implementation(libs.rive.android)
+  // Unused at runtime (Haze live blur disabled in WesalMaterialSystem); omit haze-materials from APK.
+  // implementation(libs.haze.materials)
   implementation(libs.androidx.startup.runtime)
   implementation(libs.telephoto.zoomable.image.coil)
   implementation(libs.androidx.biometric)
+  implementation(libs.androidx.exifinterface)
   implementation(libs.firebase.ai)
   implementation(libs.firebase.firestore)
   implementation(libs.firebase.auth)

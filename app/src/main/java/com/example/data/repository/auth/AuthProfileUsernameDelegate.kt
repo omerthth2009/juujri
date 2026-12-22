@@ -98,6 +98,8 @@ internal class AuthProfileUsernameDelegate(
             var existingNormalized: String? = null
             var existingObj: PrivateUser? = null
             var resolvedPresence = PresenceStatus.AVAILABLE
+            var pendingPrivateCreate: Map<String, Any>? = null
+            var pendingPrivateUpdate: Map<String, Any>? = null
 
             if (!existingPrivate.exists()) {
                 currentOp = OperationType.CREATE
@@ -128,7 +130,7 @@ internal class AuthProfileUsernameDelegate(
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
-                privateRef.set(payload.filterValues { it != null }).await()
+                pendingPrivateCreate = payload.mapNotNull { (k, v) -> v?.let { k to it } }.toMap()
             } else {
                 val obj = existingPrivate.toObject(PrivateUser::class.java)
                 existingObj = obj
@@ -166,7 +168,7 @@ internal class AuthProfileUsernameDelegate(
                 if (existingUsername != null &&
                     existingNormalized != null &&
                     obj?.normalizedUsername.isNullOrBlank() &&
-                    UsernamePolicy.validate(existingUsername) is UsernameValidationResult.Valid
+                    UsernamePolicy.validateExisting(existingUsername) is UsernameValidationResult.Valid
                 ) {
                     currentOp = OperationType.GET
                     currentPath = "usernames/$existingNormalized"
@@ -178,12 +180,10 @@ internal class AuthProfileUsernameDelegate(
                         updates["normalizedUsername"] = existingNormalized
                     }
                 }
-                currentOp = OperationType.UPDATE
-                currentPath = privatePath
-                privateRef.update(updates).await()
+                pendingPrivateUpdate = updates
             }
 
-            val validatedUsername = existingUsername?.let { UsernamePolicy.validate(it) as? UsernameValidationResult.Valid }
+            val validatedUsername = existingUsername?.let { UsernamePolicy.validateExisting(it) as? UsernameValidationResult.Valid }
             val usernameOwnedInRegistry = if (validatedUsername != null) {
                 val existingDirNorm = existingDir.getString("normalizedUsername")
                 if (existingDir.exists() && existingDirNorm == validatedUsername.normalizedUsername) {
@@ -209,17 +209,24 @@ internal class AuthProfileUsernameDelegate(
                 ?: safePhoto?.takeIf { !existingPrivate.contains("photoUrl") && resolvedPhotoBase64 == null }
             val resolvedDirOnline = showOnline && resolvedPresence.showsOnlineDot
 
+            val syncBatch = db.batch()
+            if (pendingPrivateCreate != null) {
+                syncBatch.set(privateRef, pendingPrivateCreate)
+            } else if (pendingPrivateUpdate != null) {
+                syncBatch.update(privateRef, pendingPrivateUpdate)
+            }
+
             if (!existingDir.exists()) {
                 currentOp = OperationType.CREATE
-                currentPath = directoryPath
+                currentPath = "$privatePath & $directoryPath"
                 val dirPayload = mutableMapOf<String, Any?>(
                     "uid" to uid,
                     "displayName" to resolvedProfileName,
                     "searchName" to resolvedSearchName,
                     "about" to resolvedAbout,
                     "avatarColorIndex" to colorIdx,
-                    "photoUrl" to resolvedPhotoUrl,
-                    "photoBase64" to resolvedPhotoBase64,
+                    "photoUrl" to if (showPhoto) resolvedPhotoUrl else null,
+                    "photoBase64" to if (showPhoto) resolvedPhotoBase64 else null,
                     "profileTheme" to existingObj?.profileTheme?.takeIf { it.isNotBlank() },
                     "profileBadge" to existingObj?.profileBadge?.takeIf { it.isNotBlank() },
                     "avatarFrame" to existingObj?.avatarFrame?.takeIf { it.isNotBlank() },
@@ -237,10 +244,10 @@ internal class AuthProfileUsernameDelegate(
                     dirPayload["normalizedUsername"] = validatedUsername.normalizedUsername
                     dirPayload["searchUsername"] = validatedUsername.normalizedUsername
                 }
-                dirRef.set(dirPayload.filterValues { it != null }).await()
+                syncBatch.set(dirRef, dirPayload.filterValues { it != null })
             } else {
                 currentOp = OperationType.UPDATE
-                currentPath = directoryPath
+                currentPath = "$privatePath & $directoryPath"
                 val resolvedDirName = (
                     existingDir.getString("displayName")?.trim()?.takeIf { it.isNotEmpty() }
                         ?: existingPrivate.getString("displayName")?.trim()?.takeIf { it.isNotEmpty() }
@@ -280,14 +287,29 @@ internal class AuthProfileUsernameDelegate(
                         dirUpdates["searchUsername"] = validatedUsername.normalizedUsername
                     }
                 }
-                if (resolvedPhotoUrl != null &&
-                    !existingDir.contains("photoUrl") &&
-                    existingDir.getString("photoBase64").isNullOrBlank()
-                ) {
-                    dirUpdates["photoUrl"] = resolvedPhotoUrl
+                if (!showPhoto) {
+                    if (!existingDir.getString("photoUrl").isNullOrBlank()) {
+                        dirUpdates["photoUrl"] = ""
+                    }
+                    if (!existingDir.getString("photoBase64").isNullOrBlank()) {
+                        dirUpdates["photoBase64"] = ""
+                    }
+                } else {
+                    if (resolvedPhotoUrl != null &&
+                        existingDir.getString("photoUrl").isNullOrBlank() &&
+                        existingDir.getString("photoBase64").isNullOrBlank()
+                    ) {
+                        dirUpdates["photoUrl"] = resolvedPhotoUrl
+                    }
+                    if (resolvedPhotoBase64 != null &&
+                        existingDir.getString("photoBase64").isNullOrBlank()
+                    ) {
+                        dirUpdates["photoBase64"] = resolvedPhotoBase64
+                    }
                 }
-                dirRef.update(dirUpdates).await()
+                syncBatch.update(dirRef, dirUpdates)
             }
+            syncBatch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -501,13 +523,14 @@ internal class AuthProfileUsernameDelegate(
                         dirUpdates["searchName"] = safeEffectiveName.lowercase().take(60)
                     }
                     if (cleanAbout != null) dirUpdates["about"] = effectiveAbout
-                    if (clearPhoto) {
+                    if (clearPhoto || !showPhoto) {
                         dirUpdates["photoBase64"] = ""
                         dirUpdates["photoUrl"] = ""
                     } else if (!photoBase64.isNullOrBlank()) {
                         dirUpdates["photoBase64"] = photoBase64.take(180_000)
                         dirUpdates["photoUrl"] = ""
                     }
+                    dirUpdates["showPhoto"] = showPhoto
                     transaction.update(dirRef, dirUpdates)
                 } else {
                     val effectiveNewPhotoUrl = if (clearPhoto || !photoBase64.isNullOrBlank()) null else safePhotoUrl
@@ -520,8 +543,8 @@ internal class AuthProfileUsernameDelegate(
                         "searchUsername" to valid.normalizedUsername,
                         "about" to effectiveAbout,
                         "avatarColorIndex" to colorIdx,
-                        "photoUrl" to effectiveNewPhotoUrl,
-                        "photoBase64" to if (!clearPhoto && !photoBase64.isNullOrBlank()) photoBase64.take(180_000) else null,
+                        "photoUrl" to if (showPhoto) effectiveNewPhotoUrl else null,
+                        "photoBase64" to if (showPhoto && !clearPhoto && !photoBase64.isNullOrBlank()) photoBase64.take(180_000) else null,
                         "online" to showOnline,
                         "discoverable" to true,
                         "showOnlineStatus" to showOnline,
@@ -587,8 +610,10 @@ internal class AuthProfileUsernameDelegate(
             ensureProfileDocsReadyForUpdate(uid)
             val userRef = db.collection("users").document(uid)
             val dirRef = db.collection("directory").document(uid)
+            val existingUserSnap = runCatching { userRef.get().await() }.getOrNull()
+            val showPhoto = existingUserSnap?.getString("profilePhotoPrivacy") != "NOBODY"
             val previousOwnedAvatarPath = if (clearPhoto || !photoBase64.isNullOrBlank()) {
-                val oldUrl = runCatching { userRef.get().await().getString("photoUrl") }.getOrNull()
+                val oldUrl = existingUserSnap?.getString("photoUrl")
                 AuthRepository.extractOwnedAvatarStoragePath(oldUrl, uid)
             } else {
                 null
@@ -609,22 +634,24 @@ internal class AuthProfileUsernameDelegate(
                 userUpdates["photoBase64"] = photoBase64.take(180_000)
                 userUpdates["photoUrl"] = ""
             }
-            userRef.update(userUpdates).await()
-
             val dirUpdates = mutableMapOf<String, Any>(
                 "displayName" to cleanName,
                 "searchName" to cleanName.lowercase().take(60),
                 "about" to cleanAbout,
+                "showPhoto" to showPhoto,
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
-            if (clearPhoto) {
+            if (clearPhoto || !showPhoto) {
                 dirUpdates["photoBase64"] = ""
                 dirUpdates["photoUrl"] = ""
             } else if (!photoBase64.isNullOrBlank()) {
                 dirUpdates["photoBase64"] = photoBase64.take(180_000)
                 dirUpdates["photoUrl"] = ""
             }
-            dirRef.update(dirUpdates).await()
+            val batch = db.batch()
+            batch.update(userRef, userUpdates)
+            batch.update(dirRef, dirUpdates)
+            batch.commit().await()
             previousOwnedAvatarPath?.let { stalePath ->
                 withContext(NonCancellable) {
                     runCatching { storageRepository.deleteObject(stalePath) }
@@ -722,8 +749,10 @@ internal class AuthProfileUsernameDelegate(
             val userRef = db.collection("users").document(uid)
             val dirRef = db.collection("directory").document(uid)
             val shouldDeleteOldAvatar = clearAvatar || (uploadedAvatar != null && !uploadedAvatar.isInlineFallback)
+            val existingUserSnap = runCatching { userRef.get().await() }.getOrNull()
+            val showPhoto = existingUserSnap?.getString("profilePhotoPrivacy") != "NOBODY"
             val previousOwnedAvatarPath = if (shouldDeleteOldAvatar) {
-                val oldPhotoUrl = runCatching { userRef.get().await().getString("photoUrl") }.getOrNull()
+                val oldPhotoUrl = existingUserSnap?.getString("photoUrl")
                     ?: runCatching { dirRef.get().await().getString("photoUrl") }.getOrNull()
                 AuthRepository.extractOwnedAvatarStoragePath(oldPhotoUrl, uid)
             } else {
@@ -747,6 +776,7 @@ internal class AuthProfileUsernameDelegate(
                 "presenceStatus" to presenceStatus.name,
                 "online" to showOnline,
                 "customStatusText" to cleanCustomStatus,
+                "showPhoto" to showPhoto,
                 "lastSeenAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
@@ -765,21 +795,25 @@ internal class AuthProfileUsernameDelegate(
                         dirUpdates["photoUrl"] = ""
                     } else {
                         userUpdates["photoUrl"] = uploadedAvatar.downloadUrl.take(500)
-                        dirUpdates["photoUrl"] = uploadedAvatar.downloadUrl.take(500)
+                        dirUpdates["photoUrl"] = if (showPhoto) uploadedAvatar.downloadUrl.take(500) else ""
                     }
                     if (!previewB64.isNullOrBlank()) {
                         userUpdates["photoBase64"] = previewB64
-                        dirUpdates["photoBase64"] = previewB64
+                        dirUpdates["photoBase64"] = if (showPhoto) previewB64 else ""
+                    } else if (!showPhoto) {
+                        dirUpdates["photoBase64"] = ""
                     }
+                }
+                !showPhoto -> {
+                    dirUpdates["photoUrl"] = ""
+                    dirUpdates["photoBase64"] = ""
                 }
             }
 
-            coroutineScope {
-                listOf(
-                    async { userRef.update(userUpdates).await() },
-                    async { dirRef.update(dirUpdates).await() },
-                ).awaitAll()
-            }
+            val batch = db.batch()
+            batch.update(userRef, userUpdates)
+            batch.update(dirRef, dirUpdates)
+            batch.commit().await()
             if (previousOwnedAvatarPath != null &&
                 (clearAvatar || previousOwnedAvatarPath != uploadedAvatar?.storagePath)
             ) {
@@ -841,31 +875,41 @@ internal class AuthProfileUsernameDelegate(
             ensureProfileDocsReadyForUpdate(uid)
             val showOnline = lastSeenPrivacy != VisibilityLevel.NOBODY
             val showPhoto = profilePhotoPrivacy != VisibilityLevel.NOBODY
-            coroutineScope {
-                listOf(
-                    async {
-                        db.collection("users").document(uid).update(
-                            mapOf(
-                                "lastSeenPrivacy" to lastSeenPrivacy.name,
-                                "profilePhotoPrivacy" to profilePhotoPrivacy.name,
-                                "storyPrivacyDefault" to storyPrivacyDefault.name,
-                                "readReceiptsEnabled" to readReceiptsEnabled,
-                                "updatedAt" to FieldValue.serverTimestamp(),
-                            )
-                        ).await()
-                    },
-                    async {
-                        db.collection("directory").document(uid).update(
-                            mapOf(
-                                "online" to showOnline,
-                                "showOnlineStatus" to showOnline,
-                                "showPhoto" to showPhoto,
-                                "updatedAt" to FieldValue.serverTimestamp(),
-                            )
-                        ).await()
-                    },
-                ).awaitAll()
+            val userRef = db.collection("users").document(uid)
+            val existingUserSnap = if (showPhoto) runCatching { userRef.get().await() }.getOrNull() else null
+            val dirUpdates = mutableMapOf<String, Any>(
+                "online" to showOnline,
+                "showOnlineStatus" to showOnline,
+                "showPhoto" to showPhoto,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            if (!showPhoto) {
+                dirUpdates["photoUrl"] = ""
+                dirUpdates["photoBase64"] = ""
+            } else if (existingUserSnap != null) {
+                existingUserSnap.getString("photoUrl")?.takeIf { it.isNotBlank() }?.let {
+                    dirUpdates["photoUrl"] = it.take(500)
+                }
+                existingUserSnap.getString("photoBase64")?.takeIf { it.isNotBlank() }?.let {
+                    dirUpdates["photoBase64"] = it.take(180_000)
+                }
             }
+            val batch = db.batch()
+            batch.update(
+                userRef,
+                mapOf(
+                    "lastSeenPrivacy" to lastSeenPrivacy.name,
+                    "profilePhotoPrivacy" to profilePhotoPrivacy.name,
+                    "storyPrivacyDefault" to storyPrivacyDefault.name,
+                    "readReceiptsEnabled" to readReceiptsEnabled,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            )
+            batch.update(
+                db.collection("directory").document(uid),
+                dirUpdates,
+            )
+            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -908,19 +952,28 @@ internal class AuthProfileUsernameDelegate(
         return try {
             val uid = requireUserId()
             ensureProfileDocsReadyForUpdate(uid)
-            val exists = targetId in currentList
-            val nextList = if (exists) {
-                currentList.filterNot { it == targetId }
-            } else {
-                (currentList + targetId).distinct().take(maxItems)
-            }
-            db.collection("users").document(uid).update(
-                mapOf(
-                    fieldName to nextList,
-                    "updatedAt" to FieldValue.serverTimestamp(),
+            val userRef = db.collection("users").document(uid)
+            val added = db.runTransaction { transaction ->
+                val snap = transaction.get(userRef)
+                val liveList = (snap.get(fieldName) as? List<*>)
+                    ?.mapNotNull { it as? String }
+                    ?: currentList
+                val exists = targetId in liveList
+                val nextList = if (exists) {
+                    liveList.filterNot { it == targetId }
+                } else {
+                    (liveList + targetId).distinct().take(maxItems)
+                }
+                transaction.update(
+                    userRef,
+                    mapOf(
+                        fieldName to nextList,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
                 )
-            ).await()
-            Result.success(!exists)
+                !exists
+            }.await()
+            Result.success(added)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -947,27 +1000,45 @@ internal class AuthProfileUsernameDelegate(
         }
     }
 
-    suspend fun syncFcmToken(tokenOverride: String? = null): Result<Unit> {
+    suspend fun syncFcmToken(
+        tokenOverride: String? = null,
+        expectedUid: String? = null,
+        propagateFailures: Boolean = false,
+    ): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.success(Unit)
+        val cleanExpectedUid = expectedUid?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanExpectedUid != null && uid != cleanExpectedUid) {
+            return Result.success(Unit)
+        }
         return try {
             val token = tokenOverride?.takeIf { it.isNotBlank() }
                 ?: withTimeoutOrNull(2_000L) { FirebaseMessaging.getInstance().token.await() }.orEmpty()
             if (token.isNotBlank()) {
-                withTimeoutOrNull(3_000L) {
+                val writeOutcome = withTimeoutOrNull(3_000L) {
+                    if (auth.currentUser?.uid != uid || (cleanExpectedUid != null && auth.currentUser?.uid != cleanExpectedUid)) {
+                        return@withTimeoutOrNull false
+                    }
                     ensureProfileDocsReadyForUpdate(uid)
+                    if (auth.currentUser?.uid != uid || (cleanExpectedUid != null && auth.currentUser?.uid != cleanExpectedUid)) {
+                        return@withTimeoutOrNull false
+                    }
                     db.collection("users").document(uid).update(
                         mapOf(
                             "fcmToken" to token.take(512),
                             "updatedAt" to FieldValue.serverTimestamp(),
                         )
                     ).await()
+                    true
+                }
+                if (writeOutcome == null && propagateFailures) {
+                    return Result.failure(java.io.IOException("انتهت مهلة تحديث رمز الإشعارات"))
                 }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            Result.success(Unit)
+        } catch (e: Exception) {
+            if (propagateFailures) Result.failure(e) else Result.success(Unit)
         }
     }
 
@@ -1007,6 +1078,44 @@ internal class AuthProfileUsernameDelegate(
         }
     }
 
+    internal fun normalizeProfileLinksForSave(
+        inputLinks: List<String>,
+        existingLinks: List<String> = emptyList(),
+    ): Result<List<String>> {
+        val existingHttpNormalized = existingLinks
+            .map { it.trim() }
+            .filter { it.startsWith("http://", ignoreCase = true) }
+            .map { it.lowercase() }
+            .toSet()
+
+        val result = mutableListOf<String>()
+        for (rawInput in inputLinks) {
+            val raw = rawInput.trim()
+            if (raw.isEmpty()) continue
+            val normalized = when {
+                raw.startsWith("https://", ignoreCase = true) -> raw
+                raw.startsWith("http://", ignoreCase = true) -> {
+                    if (raw.lowercase() in existingHttpNormalized) {
+                        raw
+                    } else {
+                        return Result.failure(
+                            IllegalArgumentException("يجب أن تستخدم الروابط الجديدة بروتوكول https:// الآمن")
+                        )
+                    }
+                }
+                Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:").containsMatchIn(raw) -> {
+                    return Result.failure(IllegalArgumentException("الرابط غير صالح؛ استخدم رابط https://"))
+                }
+                else -> "https://$raw"
+            }
+            if (normalized !in result) {
+                result.add(normalized)
+                if (result.size >= 3) break
+            }
+        }
+        return Result.success(result)
+    }
+
     suspend fun updateAdvancedProfile(
         profileTheme: String,
         profileCoverBase64: String? = null,
@@ -1018,21 +1127,18 @@ internal class AuthProfileUsernameDelegate(
         val cleanTheme = profileTheme.trim().ifBlank { "DEFAULT" }.take(40)
         val cleanBadge = ProfileBadgePreset.fromRaw(profileBadge).name
         val cleanFrame = AvatarFramePreset.fromRaw(avatarFrame).name
-        val cleanLinks = profileLinks
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .map { raw ->
-                if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)) {
-                    raw
-                } else {
-                    "https://$raw"
-                }
-            }
-            .distinct()
-            .take(3)
         return try {
             val uid = requireUserId()
             ensureProfileDocsReadyForUpdate(uid)
+            val existingLinks = db.collection("users").document(uid).get().await()
+                .get("profileLinks")
+                .let { raw -> (raw as? List<*>)?.mapNotNull { it as? String } ?: emptyList() }
+            val cleanLinks = normalizeProfileLinksForSave(
+                inputLinks = profileLinks,
+                existingLinks = existingLinks,
+            ).getOrElse { err ->
+                return Result.failure(err)
+            }
             val userUpdates = mutableMapOf<String, Any>(
                 "profileTheme" to cleanTheme,
                 "profileBadge" to cleanBadge,
@@ -1055,8 +1161,10 @@ internal class AuthProfileUsernameDelegate(
                 userUpdates["profileCoverBase64"] = safeCover
                 dirUpdates["profileCoverBase64"] = safeCover
             }
-            db.collection("users").document(uid).update(userUpdates).await()
-            db.collection("directory").document(uid).update(dirUpdates).await()
+            val batch = db.batch()
+            batch.update(db.collection("users").document(uid), userUpdates)
+            batch.update(db.collection("directory").document(uid), dirUpdates)
+            batch.commit().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1070,24 +1178,24 @@ internal class AuthProfileUsernameDelegate(
         val uid = auth.currentUser?.uid ?: return Result.success(Unit)
         return try {
             withTimeoutOrNull(1_500L) {
-                db.collection("directory").document(uid).update(
+                val batch = db.batch()
+                batch.update(
+                    db.collection("directory").document(uid),
                     mapOf(
                         "online" to online,
                         "lastSeenAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp(),
                     )
-                ).await()
-            }
-            withTimeoutOrNull(1_500L) {
-                runCatching {
-                    db.collection("users").document(uid).update(
-                        mapOf(
-                            "onlineStatus" to if (online) "ONLINE" else "OFFLINE",
-                            "lastSeen" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp(),
-                        )
-                    ).await()
-                }
+                )
+                batch.update(
+                    db.collection("users").document(uid),
+                    mapOf(
+                        "onlineStatus" to if (online) "ONLINE" else "OFFLINE",
+                        "lastSeen" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                )
+                batch.commit().await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {

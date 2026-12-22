@@ -47,10 +47,14 @@ import com.example.data.repository.StatusRepository
 import com.example.ui.components.AuroraGlassBackground
 import com.example.ui.components.DockTabItem
 import com.example.ui.components.FloatingGlassBottomDock
+import com.example.ui.components.FloatingReactionBurstHost
 import com.example.ui.components.FrostedGlassSurface
 import com.example.ui.components.LocalWesalInsideSkySource
 import com.example.ui.components.MessageContextOverlay
 import com.example.ui.components.MiniVoicePlayerBanner
+import com.example.ui.components.QuickDarkModeToggleButton
+import com.example.ui.components.ReactionBurstEvent
+import com.example.ui.components.ThemeModeSegmentedBar
 import com.example.ui.components.WesalActionIconButton
 import com.example.ui.components.WesalSectionTopBar
 import com.example.ui.components.WesalSkyProvider
@@ -58,6 +62,8 @@ import com.example.ui.components.WesalSkySourceContainer
 import com.example.ui.screens.HomeTabsShell
 import com.example.ui.theme.AppAccentPalette
 import com.example.ui.theme.WesalTheme
+import com.example.ui.theme.WesalThemeMode
+import com.example.ui.theme.WesalThemeTokens
 import com.example.ui.viewmodel.CallsViewModel
 import com.example.ui.viewmodel.HomeViewModel
 import com.example.ui.viewmodel.SettingsViewModel
@@ -359,5 +365,73 @@ class WesalUiPersistenceAndSkyIsolationTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("❤️").assertIsDisplayed()
         composeRule.onNodeWithText("رد").assertIsDisplayed()
+    }
+
+    @Test
+    fun optionalDarkMode_harmonizesTokensAcrossModeSwitchAndQuickToggle() {
+        var activeMode by androidx.compose.runtime.mutableStateOf(WesalThemeMode.LIGHT)
+        var observedIsDark = false
+        val bursts = androidx.compose.runtime.mutableStateListOf<ReactionBurstEvent>()
+
+        composeRule.setContent {
+            WesalTheme(
+                accentPalette = AppAccentPalette.EMERALD_PEARL,
+                themeMode = activeMode,
+            ) {
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                    val tokens = WesalThemeTokens.colors
+                    observedIsDark = tokens.isDark
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            QuickDarkModeToggleButton(
+                                isDark = tokens.isDark,
+                                onToggle = {
+                                    activeMode = if (tokens.isDark) WesalThemeMode.LIGHT else WesalThemeMode.DARK
+                                },
+                            )
+                            ThemeModeSegmentedBar(
+                                selectedMode = activeMode,
+                                onSelectMode = { activeMode = it },
+                            )
+                        }
+                        FloatingReactionBurstHost(
+                            bursts = bursts,
+                            onBurstFinished = { id -> bursts.removeAll { it.id == id } },
+                        )
+                    }
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        assertFalse("Light mode must start with isDark == false", observedIsDark)
+        composeRule.onNodeWithTag("quick_theme_toggle_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("theme_mode_light").assertIsDisplayed()
+        composeRule.onNodeWithTag("theme_mode_auto").assertIsDisplayed()
+        composeRule.onNodeWithTag("theme_mode_dark").assertIsDisplayed()
+
+        // Tap Dark mode segment
+        composeRule.onNodeWithTag("theme_mode_dark").performClick()
+        composeRule.waitForIdle()
+        repeat(6) {
+            composeRule.mainClock.advanceTimeByFrame()
+            composeRule.waitForIdle()
+        }
+        assertTrue("Dark mode segment must set isDark == true", observedIsDark)
+
+        // Tap quick toggle back to Light mode
+        composeRule.onNodeWithTag("quick_theme_toggle_button").performClick()
+        composeRule.waitForIdle()
+        repeat(6) {
+            composeRule.mainClock.advanceTimeByFrame()
+            composeRule.waitForIdle()
+        }
+        assertFalse("Quick toggle must switch back to isDark == false", observedIsDark)
+
+        // Emit a reaction burst and verify animation completes cleanly
+        bursts.add(ReactionBurstEvent(id = 1L, emoji = "🔥", fromMine = true))
+        composeRule.mainClock.advanceTimeBy(1200L)
+        composeRule.waitForIdle()
+        assertTrue("Reaction burst should auto-clear after animation finishes", bursts.isEmpty())
     }
 }

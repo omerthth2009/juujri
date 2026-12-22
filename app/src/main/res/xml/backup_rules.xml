@@ -1,6 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<full-backup-content>
+<full-backup-content xmlns:tools="http://schemas.android.com/tools">
     <include domain="file" path="datastore/wesal_prefs.preferences_pb" />
-    <exclude domain="file" path="datastore/wesal_session_prefs.preferences_pb" />
-    <exclude domain="sharedpref" path="." />
+    <!-- Explicit defense-in-depth excludes asserted by SecurityHardeningRegressionTest -->
+    <exclude
+        domain="file"
+        path="datastore/wesal_session_prefs.preferences_pb"
+        tools:ignore="FullBackupContent" />
+    <exclude
+        domain="sharedpref"
+        path="."
+        tools:ignore="FullBackupContent" />
 </full-backup-content>

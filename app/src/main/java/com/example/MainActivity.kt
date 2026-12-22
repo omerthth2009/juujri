@@ -1,9 +1,12 @@
 package com.example
 
 import android.app.PictureInPictureParams
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
@@ -14,9 +17,15 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.fragment.app.FragmentActivity
 import androidx.core.view.WindowCompat
+import com.example.core.i18n.AppLocaleHelper
 import com.example.lifecycle.ErrorDomain
 import com.example.lifecycle.WesalActivityLifecycleLogger
 import com.example.lifecycle.WesalCrashlytics
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,11 +52,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ai.configureAppCheck
-import com.example.data.ai.isAppCheckConfigured
 import com.example.data.auth.AuthSessionState
 import com.example.data.auth.AuthenticationManager
 import com.example.data.auth.BiometricLockHelper
@@ -69,7 +78,7 @@ import com.example.ui.components.WesalLottieLoadingIndicator
 import com.example.ui.components.WesalPrimaryButton
 import com.example.ui.components.WesalSecondaryButton
 import com.example.ui.screens.GuestAppShell
-import com.example.ui.screens.MainAppNavHost
+import com.example.ui.navigation.MainAppNavHost
 import com.example.ui.theme.WesalDimens
 import com.example.ui.theme.WesalTheme
 import com.example.ui.theme.WesalThemeTokens
@@ -106,6 +115,17 @@ class MainActivity : FragmentActivity() {
     private var isInPipModeState by mutableStateOf(false)
     private var videoCallPipEligible: Boolean = false
 
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(newBase)
+        runCatching {
+            AppLocaleHelper.buildLocaleOverrideConfiguration(newBase)?.let { overrideConfig ->
+                applyOverrideConfiguration(overrideConfig)
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "Skipping locale override configuration: ${err.message}")
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val launchIntent = intent
@@ -130,7 +150,12 @@ class MainActivity : FragmentActivity() {
                 launchQrUsername = target.qrUsername,
                 launchRequestNonce = target.requestNonce,
                 isInPipMode = isInPipModeState,
-                onSetVideoCallPipEligible = { eligible -> videoCallPipEligible = eligible },
+                onSetVideoCallPipEligible = { eligible ->
+                    if (videoCallPipEligible != eligible) {
+                        videoCallPipEligible = eligible
+                        updateAutoPipParams(eligible)
+                    }
+                },
                 onRequestEnterPip = { enterVideoPipMode() },
                 onConsumeLaunchTarget = {
                     launchTargetConsumed = true
@@ -166,11 +191,31 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPipModeState && !isInPictureInPictureMode) {
+            isInPipModeState = false
+        }
+    }
+
+    override fun onDestroy() {
+        videoCallPipEligible = false
+        isInPipModeState = false
+        super.onDestroy()
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (videoCallPipEligible) {
+        if (videoCallPipEligible && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
             enterVideoPipMode()
         }
+    }
+
+    override fun onPictureInPictureRequested(): Boolean {
+        if (videoCallPipEligible && hasPipSystemFeature()) {
+            return enterVideoPipMode()
+        }
+        return super.onPictureInPictureRequested()
     }
 
     @Deprecated("Deprecated in Java")
@@ -204,22 +249,64 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    private fun enterVideoPipMode() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+    private fun hasPipSystemFeature(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             runCatching {
-                val params = PictureInPictureParams.Builder()
+                packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+            }.getOrDefault(false)
+
+    private fun resolvePipSourceRectHint(): Rect? {
+        return runCatching {
+            val rect = Rect()
+            val decor = window?.decorView ?: return null
+            if (decor.getGlobalVisibleRect(rect) && !rect.isEmpty) rect else null
+        }.getOrNull()
+    }
+
+    private fun updateAutoPipParams(eligible: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            hasPipSystemFeature() &&
+            !isFinishing &&
+            !isDestroyed
+        ) {
+            runCatching {
+                val builder = PictureInPictureParams.Builder()
                     .setAspectRatio(Rational(9, 16))
-                    .build()
-                enterPictureInPictureMode(params)
+                    .setAutoEnterEnabled(eligible)
+                resolvePipSourceRectHint()?.let { builder.setSourceRectHint(it) }
+                setPictureInPictureParams(builder.build())
             }.onFailure { err ->
-                Log.w(TAG, "Failed to enter PiP mode: ${err.message}", err)
-                WesalCrashlytics.logWarning(
-                    domain = ErrorDomain.UI,
-                    stage = "pip_enter",
-                    message = "Failed to enter PiP mode",
-                    throwable = err,
-                )
+                Log.w(TAG, "Failed updating auto-PiP params: ${err.message}", err)
             }
+        }
+    }
+
+    private fun enterVideoPipMode(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+            !hasPipSystemFeature() ||
+            isFinishing ||
+            isDestroyed
+        ) {
+            return false
+        }
+        return runCatching {
+            val builder = PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(9, 16))
+            resolvePipSourceRectHint()?.let { builder.setSourceRectHint(it) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                builder.setAutoEnterEnabled(videoCallPipEligible)
+            }
+            enterPictureInPictureMode(builder.build())
+            true
+        }.getOrElse { err ->
+            Log.w(TAG, "Failed to enter PiP mode: ${err.message}", err)
+            WesalCrashlytics.logWarning(
+                domain = ErrorDomain.UI,
+                stage = "pip_enter",
+                message = "Failed to enter PiP mode",
+                throwable = err,
+            )
+            false
         }
     }
 
@@ -230,6 +317,9 @@ class MainActivity : FragmentActivity() {
             val messageId = sanitizeLaunchId(intent.getStringExtra(WesalNotificationHelper.EXTRA_MESSAGE_ID))
             val callId = sanitizeLaunchId(intent.getStringExtra(WesalNotificationHelper.EXTRA_CALL_ID))
             val autoAccept = intent.getBooleanExtra(WesalNotificationHelper.EXTRA_AUTO_ACCEPT, false)
+            if (callId.isNotBlank()) {
+                WesalNotificationHelper.cancelCallNotification(applicationContext, callId)
+            }
             val qrUsername = extractValidQrUsername(intent.data?.toString())
             if (chatId.isBlank() && callId.isBlank() && qrUsername.isBlank()) null
             else LaunchNotificationTarget(
@@ -300,20 +390,22 @@ fun WesalRootApp(
     val accentPalette = appearance.accentPalette
     val bubbleStyle = appearance.bubbleStyle
     val fontScale = appearance.fontScale
+    val themeMode = appearance.themeMode
+    val effectiveDark = themeMode.resolveDark(androidx.compose.foundation.isSystemInDarkTheme())
 
     val activity = context as? ComponentActivity
-    var lastAppliedDark by remember { mutableStateOf(false) }
-    LaunchedEffect(accentPalette.isDark, activity) {
-        if (accentPalette.isDark != lastAppliedDark) {
-            lastAppliedDark = accentPalette.isDark
+    var lastAppliedDark by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(effectiveDark, activity) {
+        if (effectiveDark != lastAppliedDark) {
+            lastAppliedDark = effectiveDark
             if (activity is MainActivity) {
-                activity.applyEdgeToEdgeSafely(isDark = accentPalette.isDark)
+                activity.applyEdgeToEdgeSafely(isDark = effectiveDark)
             } else {
                 activity?.window?.let { win ->
                     runCatching {
                         val controller = WindowCompat.getInsetsController(win, win.decorView)
-                        controller.isAppearanceLightStatusBars = !accentPalette.isDark
-                        controller.isAppearanceLightNavigationBars = !accentPalette.isDark
+                        controller.isAppearanceLightStatusBars = !effectiveDark
+                        controller.isAppearanceLightNavigationBars = !effectiveDark
                     }.onFailure { err ->
                         Log.w(TAG, "Failed updating system bar appearance", err)
                     }
@@ -322,15 +414,23 @@ fun WesalRootApp(
         }
     }
 
-    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+    val layoutDirection = if (appearance.appLanguage.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+    CompositionLocalProvider(LocalLayoutDirection provides layoutDirection) {
         WesalTheme(
             wallpaperPreset = wallpaperPreset,
             accentPalette = accentPalette,
             bubbleStyle = bubbleStyle,
             fontScale = fontScale,
+            themeMode = themeMode,
         ) {
-            val biometricLockEnabled by themePreferencesRepository.biometricLockEnabledFlow
-                .collectAsStateWithLifecycle(initialValue = false)
+            val safeBiometricFlow = remember(themePreferencesRepository) {
+                themePreferencesRepository.biometricLockEnabledFlow.catch { err ->
+                    Log.e(TAG, "Failed reading biometricLockEnabledFlow", err)
+                    WesalActivityLifecycleLogger.logCompositionError("prefs_biometric_lock", err)
+                    emit(false)
+                }
+            }
+            val biometricLockEnabled by safeBiometricFlow.collectAsStateWithLifecycle(initialValue = false)
             var isBiometricUnlocked by remember { mutableStateOf(false) }
             val fragActivity = context as? FragmentActivity
             val shouldGateWithBiometric = biometricLockEnabled &&
@@ -367,17 +467,17 @@ fun WesalRootApp(
                                 modifier = Modifier.size(56.dp),
                             )
                             Text(
-                                text = "وصال مقفل بالبصمة",
+                                text = stringResource(id = R.string.biometric_locked_title),
                                 style = MaterialTheme.typography.titleLarge,
                                 color = tokens.inkPrimary,
                             )
                             Text(
-                                text = "تحقق من هويتك للمتابعة إلى محادثاتك",
+                                text = stringResource(id = R.string.biometric_locked_subtitle),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = tokens.inkSecondary,
                             )
                             WesalPrimaryButton(
-                                text = "فتح القفل",
+                                text = stringResource(id = R.string.biometric_unlock),
                                 onClick = {
                                     BiometricLockHelper.authenticate(
                                         activity = fragActivity,
@@ -470,12 +570,12 @@ private fun AppAuthGate(
                     ) {
                         EmptyStatePanel(
                             icon = Icons.Rounded.CloudOff,
-                            title = "تعذر تشغيل جلسة التطبيق",
+                            title = stringResource(id = R.string.session_init_error_title),
                             subtitle = result.message,
                             isError = true,
                         )
                         WesalPrimaryButton(
-                            text = "إعادة المحاولة",
+                            text = stringResource(id = R.string.retry_action),
                             onClick = { authRetryNonce++ },
                         )
                     }
@@ -487,8 +587,25 @@ private fun AppAuthGate(
     }
 
     val sessionState by authManager.authState.collectAsStateWithLifecycle()
+    val reducedMotion = com.example.ui.theme.LocalWesalReducedMotion.current
 
-    when (val state = sessionState) {
+    AnimatedContent(
+        targetState = sessionState,
+        contentKey = { s ->
+            when (s) {
+                AuthSessionState.Initializing -> "initializing"
+                is AuthSessionState.SignedOut -> if (s.isGuestMode) "guest" else "signed_out"
+                is AuthSessionState.Authenticated -> "auth_${s.account.uid}"
+            }
+        },
+        transitionSpec = {
+            val dur = if (reducedMotion) 0 else com.example.ui.theme.WesalMotion.DurationNormal
+            fadeIn(tween(dur, easing = com.example.ui.theme.WesalMotion.StandardEasing)) togetherWith
+                fadeOut(tween(if (reducedMotion) 0 else com.example.ui.theme.WesalMotion.DurationFast, easing = com.example.ui.theme.WesalMotion.ExitEasing))
+        },
+        label = "appAuthGateTransition",
+    ) { state ->
+        when (state) {
         AuthSessionState.Initializing -> {
             val tokens = WesalThemeTokens.colors
             AuroraGlassBackground {
@@ -611,7 +728,7 @@ private fun AppAuthGate(
                                         onClick = { repoRetryNonce++ },
                                     )
                                     WesalSecondaryButton(
-                                        text = "تسجيل الخروج",
+                                        text = stringResource(id = R.string.sign_out),
                                         onClick = {
                                             scope.launch {
                                                 runCatching {
@@ -776,5 +893,6 @@ private fun AppAuthGate(
                 }
             }
         }
+    }
     }
 }

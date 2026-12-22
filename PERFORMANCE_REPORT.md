@@ -1,39 +1,35 @@
-# Wesal (وصال) — Performance & Listener Hardening Report
+# Wesal (وصال) — Performance & Runtime Hygiene Report
 
-## 1. Key Performance Optimizations Implemented
+## 1. Phase 1 Startup, Cache & UI Performance Improvements
 
-### A. Scoped Directory Listeners in `ChatRoomViewModel`
-- **Issue:** Previously, entering a chat room triggered `roomAllKnownUidsFlow` widening directory lookups to include every chat in the user's account, activating `allUserChats` early and multiplying snapshot listeners.
-- **Fix:**
-  - `directoryMap` now subscribes strictly to `roomMemberAndContactUidsFlow` (active room participants + sender UIDs + accepted contacts).
-  - Forward-target selection lazily resolves missing participant `DirectoryUser` records via one-shot `chatRepository.getDirectoryUsersByIds(missingIds)` cached in `_forwardDirectoryCache` inside `requestForwardTargets()`, leaving `allUserChats` completely dormant until forwarding is explicitly requested.
+### A. Startup Native Library Overhead Removed
+- Removed the unused `app.rive.android:rive-android` native dependency and eliminated eager `Rive.init(this)` initialization inside `WesalApplication.onCreate()`.
+- Removed the unused KSP Gradle plugin from root/module build scripts and removed unused subset vector icons and unused resource `R.color.white`.
 
-### B. Lazy Observer Gates in `SettingsViewModel`
-- **Issue:** Collecting or accessing secondary account-level streams (`backupsState`, `sessionsState`, `userStories`, `restoredMessagesCount`) could spin up Firestore queries before the user ever visits Backup or Privacy & Security sub-screens.
-- **Fix:**
-  - Added opt-in gate flows (`_backupsRequested`, `_sessionsRequested`, `_storyArchiveRequested`, `_restoredCountRequested`) via `flatMapLatest` and explicit `ensureBackupsLoaded()`, `ensureSessionsLoaded()`, `ensureStoryArchiveLoaded()`, and `ensureRestoredMessagesCountLoaded()` activation calls triggered in `AccountAndBackupScreen` and `PrivacySecurityScreen`.
+### B. Bounded Transient Media Cache Pruning (`core/storage/WesalStoragePaths.kt`, `WesalApplication.kt`)
+- **Issue:** Temporary voice preview recordings (`voice_preview_temp.m4a`), incomplete downloads (`media_cache/*.tmp`), orphaned `staged_media`/`shared_files`, and cached voice files had separate ad-hoc paths and lacked unified startup TTL cleanup.
+- **Fix Implemented:**
+  - Consolidated cache directory definitions and cleanup policies into `WesalStoragePaths`.
+  - Wired `WesalApplication` startup maintenance (`Dispatchers.IO`) to invoke `WesalStoragePaths.pruneTransientMediaCaches(...)`:
+    - Removes stale voice preview temp files older than `1 hour`.
+    - Removes abandoned staged upload/share temp files and `*.tmp` partial media downloads older than `24 hours`.
+    - Enforces a deterministic ceiling (`maxFiles = 40`, keeping `30` newest) on `voice_cache`.
+  - Verified by `Phase1EngineeringHardeningTest`.
 
-### C. Eliminated Unconditional Startup Firestore Writes in `StatusViewModel`
-- **Issue:** `StatusViewModel.init` previously combined `acceptedContacts` and `currentUserProfile` and unconditionally invoked `statusRepository.syncActiveStoriesAudience(contacts, blocked)` even during cold-start transient emissions (`emptyList()`, `null` profile) or when the user owned zero active non-archived stories.
-- **Fix:**
-  - Combined `activeStatusesFlow`, `acceptedContacts`, and `currentUserProfile`, gating `syncActiveStoriesAudience` strictly on:
-    1. User owns `>= 1` active, non-archived status (`authorId == currentUserId && active && !archived`).
-    2. `currentUserProfile` has settled (`!= null`).
-    3. Canonical sorted `(contacts, blocked)` audience signature changed since the last sync.
-
-### D. Compose List Stability & Recomposition Hygiene
-- **Fixes Applied:**
-  - `StatusTabScreen.kt` — Memoized derived `myGroup`, `otherGroups`, `recentGroups`, `mutedGroups`, `recentUnviewed`, `viewed` lists with `remember(...)` and attached explicit `key` + `contentType` across all `LazyColumn` and `LazyRow` blocks.
-  - `GuestShellScreen.kt` & `GuestSettingsTab.kt` — Extracted `GuestChatRoom` and `GuestSettingsTab` into standalone files, removed dead UI state/pickers, added `remember` on filtered group lists, and ensured `key` + `contentType` across all lazy lists.
-  - `ChatsTabScreen.kt` — Verified stable `key` + `contentType` across both the main conversation `LazyColumn` and contact picker `LazyColumn`.
+### C. Compose Screen Modularity, Scrolling & List Stability
+- Split three monolithic screen files (`ProfileAndGroupInfoScreens.kt`, `StoryStudioAndArchiveScreens.kt`, `AccountBackupPrivacyScreens.kt`) and extracted `WesalNavigation.kt` from `MainShellScreen.kt` to improve incremental compilation, code locality, and recomposition isolation.
+- Verified `key` and `contentType` parameters on primary `LazyColumn`/`LazyRow` lists (`ChatRoomScreen`, `ChatsTabScreen`, `ChatScreen`, `StatusTabScreen`, `GuestShellScreen`, `GuestChatRoomScreen`) and added explicit `key` + `48.dp` minimum touch targets on `SharedProfileMediaSection` category tabs and `StoryStudioDialog` aspect chips.
+- Replaced boxed `mutableStateOf(0)` with `mutableIntStateOf(0)` for scrolled unread badge counters in `ChatRoomScreen`.
 
 ---
 
-## 2. Concurrency & Memory Safeguards Verified
+## 2. Preserved Concurrency, Listener & Memory Safeguards
 
-| Subsystem | Safeguard |
+| Subsystem | Mechanism Verified |
 |---|---|
-| Firestore Snapshot Decoding | Bounded `FirestoreSnapshotExecutor` offloads JSON/model mapping off the Main thread |
-| Outbox Durability | Firestore `outboxMessages` + `MessageOutboxWorker` guarantees process-death & offline recovery with idempotent message IDs |
-| Bitmap & Media Decoding | LruCache-backed `MediaCompressor` with two-pass `inJustDecodeBounds` + `inSampleSize` downsampling |
-| Account Switching | Cleans DataStore session keys, Supabase media cache, local media directories, notifications, and `FirestoreProvider` persistence |
+| `ChatRoomViewModel` | Directory observation scoped to `roomMemberAndContactUidsFlow`; forward targets use cached one-shot `getDirectoryUsersByIds` |
+| `SettingsViewModel` | Secondary streams (`backups`, `sessions`, `storyArchive`, `restoredMessagesCount`) gated behind explicit `ensure*Loaded()` requests |
+| `StatusViewModel` | Active-story audience sync gated on owning `>= 1` active status, settled profile, and changed audience signature |
+| `FirestoreSnapshotFlows` | Bounded fixed thread pool (`Executors`) keeps Firestore document deserialization off the Main thread |
+| `MediaCompressor` | API 28+ `ImageDecoder` and API 24–27 two-pass `inJustDecodeBounds` + `inSampleSize` decoding + `LruCache` |
+| Session Isolation | `WesalStoragePaths.clearTransientMediaCaches`, `ThemePreferencesRepository.clearUserSessionDataOnAccountSwitch`, `SupabaseStorageRepository.clearSessionCaches`, and `FirestoreProvider.resetAndClearPersistence` |

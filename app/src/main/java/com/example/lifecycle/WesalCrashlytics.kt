@@ -13,6 +13,12 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
+/**
+ * Application lifecycle diagnostics and non-fatal crash telemetry layer.
+ *
+ * Package `com.example.lifecycle` records breadcrumb history, redacted fatal exceptions,
+ * and domain-tagged Firebase Crashlytics reports safely even in unit-test environments.
+ */
 enum class ErrorDomain(val key: String) {
     LIFECYCLE("lifecycle"),
     UI("ui"),

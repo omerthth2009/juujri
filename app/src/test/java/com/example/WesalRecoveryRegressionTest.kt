@@ -24,7 +24,7 @@ import com.example.data.repository.AuthRepository
 import com.example.data.repository.CallRepository
 import com.example.data.repository.ChatRepository
 import com.example.data.repository.StatusRepository
-import com.example.ui.screens.Routes
+import com.example.ui.navigation.Routes
 import com.example.ui.screens.UserProfileContent
 import com.example.ui.theme.WesalTheme
 import com.example.ui.viewmodel.ActiveCallViewModel

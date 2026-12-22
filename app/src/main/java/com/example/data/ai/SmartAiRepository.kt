@@ -177,12 +177,14 @@ class FirebaseAiRepository : AiRepository {
     override suspend fun translateMessage(text: String, targetLanguageAr: String): String {
         val clean = text.trim()
         require(clean.isNotEmpty()) { "النص فارغ ولا يمكن ترجمته." }
+        val boundedText = clean.take(4000)
+        val safeTargetLang = targetLanguageAr.trim().ifBlank { "العربية" }.take(40)
         val prompt = """
-            ترجم الرسالة التالية بدقة وأسلوب طبيعي إلى اللغة: $targetLanguageAr.
+            ترجم الرسالة التالية بدقة وأسلوب طبيعي إلى اللغة: $safeTargetLang.
             أعد النص المترجم فقط دون أي مقدمات أو شروحات إضافية.
 
             النص:
-            $clean
+            $boundedText
         """.trimIndent()
         return try {
             val result = runWithFallback(primaryTextModel, fallbackTextModel) { model ->
@@ -208,7 +210,7 @@ class FirebaseAiRepository : AiRepository {
         } catch (e: Exception) {
             Log.e(TAG, "Translation failed", e)
             WesalCrashlytics.reportError(ErrorDomain.AI, "ai_translate", e)
-            throw IllegalStateException(e.localizedMessage ?: "تعذر إتمام الترجمة الذكية.", e)
+            throw IllegalStateException(SmartAiRepository.mapUserFacingError(e, "تعذر إتمام الترجمة الذكية."), e)
         }
     }
 
@@ -262,7 +264,7 @@ class FirebaseAiRepository : AiRepository {
         } catch (e: Exception) {
             Log.e(TAG, "Audio transcription failed", e)
             WesalCrashlytics.reportError(ErrorDomain.AI, "ai_transcribe", e)
-            throw IllegalStateException(e.localizedMessage ?: "تعذر تفريغ الرسالة الصوتية.", e)
+            throw IllegalStateException(SmartAiRepository.mapUserFacingError(e, "تعذر تفريغ الرسالة الصوتية."), e)
         }
     }
 
@@ -336,7 +338,7 @@ class FirebaseAiRepository : AiRepository {
         } catch (e: Exception) {
             Log.e(TAG, "Thread analysis failed", e)
             WesalCrashlytics.reportError(ErrorDomain.AI, "ai_analyze", e)
-            throw IllegalStateException(e.localizedMessage ?: fallbackError, e)
+            throw IllegalStateException(SmartAiRepository.mapUserFacingError(e, fallbackError), e)
         }
     }
 }
@@ -350,6 +352,23 @@ class SmartAiRepository(
             return runCatching { FirebaseApp.getInstance() }.isSuccess
         }
 
+        internal fun mapUserFacingError(error: Throwable, fallback: String): String {
+            if (error is QuotaExceededException) {
+                return "تم بلوغ الحد المؤقت للذكاء الاصطناعي. حاول بعد قليل."
+            }
+            if (error is RequestTimeoutException) {
+                return "انتهت مهلة الاتصال بخدمة الذكاء الاصطناعي."
+            }
+            val msg = error.message.orEmpty().lowercase()
+            if ("app check" in msg || "403" in msg || "attestation" in msg) {
+                return "تعذر التحقق من صلاحية التطبيق (App Check). تأكد من تحديث التطبيق."
+            }
+            if ("responsestopped" in error.javaClass.simpleName.lowercase() || "max_tokens" in msg) {
+                return "تجاوز التحليل الحد الأقصى للطول المسموح. جرّب نصاً أقصر."
+            }
+            return error.localizedMessage?.takeIf { it.isNotBlank() } ?: fallback
+        }
+
         fun parseThreadToolsJson(rawJson: String): SmartThreadToolsResult {
             val cleaned = rawJson.trim()
                 .removePrefix("```json")
@@ -359,7 +378,12 @@ class SmartAiRepository(
             val json = try {
                 JSONObject(cleaned)
             } catch (_: Exception) {
-                return SmartThreadToolsResult(summary = cleaned)
+                // Do not leak truncated/malformed JSON object syntax directly into the UI summary.
+                return if (cleaned.startsWith("{") || cleaned.startsWith("[")) {
+                    SmartThreadToolsResult(summary = "")
+                } else {
+                    SmartThreadToolsResult(summary = cleaned)
+                }
             }
             val summary = json.optString("summary").trim()
             val keyPoints = extractStringList(json, "keyPoints", max = 6)

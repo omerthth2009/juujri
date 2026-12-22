@@ -24,6 +24,8 @@ import com.example.data.model.UsernameAvailability
 import com.example.data.model.UsernamePolicy
 import com.example.data.model.UsernameValidationResult
 import com.example.data.model.VisibilityLevel
+import com.example.core.i18n.AppLocaleHelper
+import com.example.data.preferences.AppLanguage
 import com.example.data.preferences.ThemePreferencesRepository
 import com.example.data.repository.AuthRepository
 import com.example.data.repository.ChatRepository
@@ -34,6 +36,7 @@ import com.example.data.work.ScheduledMessageScheduler
 import com.example.ui.theme.AppAccentPalette
 import com.example.ui.theme.BubbleStylePreset
 import com.example.ui.theme.WallpaperPreset
+import com.example.ui.theme.WesalThemeMode
 import com.google.firebase.firestore.FirebaseFirestoreException
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -56,6 +59,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+/**
+ * State holder for account profile, privacy, appearance themes, backup/restore, and storage settings.
+ */
 class SettingsViewModel(
     private val authRepository: AuthRepository,
     private val chatRepository: ChatRepository,
@@ -196,6 +202,12 @@ class SettingsViewModel(
 
     val fontScale: StateFlow<Float> = themePreferencesRepository.fontScaleFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), 1f)
+
+    val themeMode: StateFlow<WesalThemeMode> = themePreferencesRepository.themeModeFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), WesalThemeMode.AUTO)
+
+    val appLanguage: StateFlow<AppLanguage> = themePreferencesRepository.appLanguageFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AppLanguage.ARABIC)
 
     val aiFeaturesOptIn: StateFlow<Boolean> = themePreferencesRepository.aiFeaturesOptInFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), false)
@@ -424,6 +436,30 @@ class SettingsViewModel(
         }
     }
 
+    fun setThemeMode(mode: WesalThemeMode) {
+        viewModelScope.launch {
+            themePreferencesRepository.setThemeMode(mode)
+            val label = when (mode) {
+                WesalThemeMode.AUTO -> "الوضع التلقائي (حسب النظام)"
+                WesalThemeMode.LIGHT -> "الوضع النهاري"
+                WesalThemeMode.DARK -> "الوضع الليلي"
+            }
+            _events.emit("تم التبديل إلى $label")
+        }
+    }
+
+    fun toggleDarkLightMode(currentlyDark: Boolean) {
+        val next = if (currentlyDark) WesalThemeMode.LIGHT else WesalThemeMode.DARK
+        setThemeMode(next)
+    }
+
+    fun setAppLanguage(language: AppLanguage) {
+        viewModelScope.launch {
+            themePreferencesRepository.setAppLanguage(language)
+            appContext?.let { AppLocaleHelper.persistLanguageSync(it, language) }
+        }
+    }
+
     fun setAiFeaturesOptIn(enabled: Boolean) {
         viewModelScope.launch {
             themePreferencesRepository.setAiFeaturesOptIn(enabled)
@@ -496,7 +532,11 @@ class SettingsViewModel(
                     chatCount = record.chatCount,
                     messageCount = record.messageCount,
                 )
-                val msg = "تم حفظ النسخة الاحتياطية: ${record.chatCount} محادثات و${record.messageCount} رسالة"
+                val msg = if (record.status == "PARTIAL") {
+                    "تم حفظ النسخة جزئياً (${record.chatCount} محادثات و${record.messageCount} رسالة) — تعذرت قراءة بعض البيانات"
+                } else {
+                    "تم حفظ النسخة الاحتياطية: ${record.chatCount} محادثات و${record.messageCount} رسالة"
+                }
                 _backupProgressState.value = BackupProgressState.Completed(msg)
                 _events.emit(msg)
             }.onFailure { err ->
@@ -536,13 +576,30 @@ class SettingsViewModel(
         }
     }
 
-    private fun formatRestoreSummary(summary: RestoreMergeSummary): String {
+    internal fun formatRestoreSummary(summary: RestoreMergeSummary): String {
         val parts = buildList {
             if (summary.mergedChats > 0) add("${summary.mergedChats} محادثة")
             if (summary.restoredOwnMessages > 0) add("${summary.restoredOwnMessages} رسالة")
             if (summary.archivedPeerMessages > 0) add("${summary.archivedPeerMessages} رسالة مؤرشفة")
             if (summary.mergedContacts > 0) add("${summary.mergedContacts} جهة اتصال")
             if (summary.mergedFolders > 0) add("${summary.mergedFolders} مجلد")
+        }
+        val failureParts = buildList {
+            if (summary.failedChats > 0) add("${summary.failedChats} محادثة")
+            if (summary.failedOwnMessages > 0) add("${summary.failedOwnMessages} رسالة")
+            if (summary.failedArchivedMessages > 0) add("${summary.failedArchivedMessages} رسالة مؤرشفة")
+            if (summary.failedContacts > 0) add("${summary.failedContacts} جهة اتصال")
+            if (summary.directorySyncFailed) add("الدليل العام")
+            if (summary.chunkReadFailed) add("حزم النسخة")
+        }
+        if (summary.hasPartialFailures) {
+            val okPrefix = if (parts.isEmpty()) "اكتمل الدمج جزئياً" else "اكتمل الدمج جزئياً (${parts.joinToString(" • ")})"
+            val failSuffix = if (failureParts.isNotEmpty()) {
+                "تعذر استعادة: ${failureParts.joinToString(" • ")}"
+            } else {
+                summary.warnings.firstOrNull().orEmpty()
+            }
+            return if (failSuffix.isNotBlank()) "$okPrefix — $failSuffix" else okPrefix
         }
         return if (parts.isEmpty()) {
             "تم الدمج السحابي وتحديث الإعدادات والمظهر دون حذف البيانات الحالية"
@@ -575,9 +632,13 @@ class SettingsViewModel(
                     CloudBackupScheduler.cancelAll(ctx)
                     MessageOutboxScheduler.cancelAll(ctx)
                     com.example.data.work.ScheduledMessageScheduler.cancelAll(ctx)
+                    com.example.data.work.FcmTokenSyncScheduler.cancelAll(ctx)
                 }
             } else {
-                themePreferencesRepository.clearUserSessionDataOnAccountSwitch()
+                themePreferencesRepository.clearUserSessionDataOnAccountSwitch(
+                    previousUid = currentUserId.takeIf { it.isNotBlank() },
+                    preserveAutoSignInSuppressed = true,
+                )
                 com.example.data.media.SupabaseStorageRepository.getInstance().clearSessionCaches()
                 authRepository.signOut(credentialManager, themePreferencesRepository)
             }
@@ -605,31 +666,30 @@ class SettingsViewModel(
 
     fun deleteUserAccount(credentialManager: CredentialManager) {
         viewModelScope.launch {
-            appContext?.let {
-                CloudBackupScheduler.cancelAll(it)
-                MessageOutboxScheduler.cancelAll(it)
-                com.example.data.work.ScheduledMessageScheduler.cancelAll(it)
-            }
+            val departingUid = currentUserId.takeIf { it.isNotBlank() }
             authRepository.deleteAccount(credentialManager)
                 .onSuccess {
+                    appContext?.let { ctx ->
+                        CloudBackupScheduler.cancelAll(ctx)
+                        MessageOutboxScheduler.cancelAll(ctx)
+                        com.example.data.work.ScheduledMessageScheduler.cancelAll(ctx)
+                        com.example.data.work.FcmTokenSyncScheduler.cancelAll(ctx)
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            com.example.data.work.FcmTokenSyncStore.clearPendingForAccount(ctx, departingUid)
+                        }
+                    }
                     com.example.data.media.SupabaseStorageRepository.getInstance().clearSessionCaches()
+                    themePreferencesRepository.clearUserSessionDataOnAccountSwitch(
+                        previousUid = departingUid,
+                        preserveAutoSignInSuppressed = true,
+                    )
                     themePreferencesRepository.setAutoSignInSuppressed(true)
-                    themePreferencesRepository.clearUserSessionDataOnAccountSwitch()
                     appContext?.let { ctx ->
                         com.example.data.notifications.WesalNotificationHelper.cancelAllNotifications(ctx)
-                        listOf(
-                            "voice_cache",
-                            "voice_recordings",
-                            "staged_media",
-                            "media_cache",
-                            "video_cache",
-                            "avatar_uploads",
-                            "story_uploads",
-                            "shared_files",
-                        ).forEach { dirName ->
-                            runCatching { java.io.File(ctx.cacheDir, dirName).deleteRecursively() }
-                        }
-                        runCatching { java.io.File(ctx.cacheDir, "voice_preview_temp.m4a").delete() }
+                        com.example.core.storage.WesalStoragePaths.clearTransientMediaCaches(
+                            context = ctx,
+                            departingUid = departingUid,
+                        )
                         com.example.data.firestore.FirestoreProvider.resetAndClearPersistence(ctx)
                     }
                 }

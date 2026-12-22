@@ -7,6 +7,7 @@ import com.example.data.model.Message
 import com.example.data.model.MessageTranslationUiState
 import com.example.data.model.UiState
 import com.example.data.model.VoiceTranscriptUiState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -63,6 +64,7 @@ internal class ChatRoomAiCoordinator(
                     ))
                 }
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 val errMsg = err.localizedMessage ?: "تعذر إتمام الترجمة الذكية."
                 _messageTranslations.update { current ->
                     current + (messageId to MessageTranslationUiState(
@@ -98,6 +100,7 @@ internal class ChatRoomAiCoordinator(
                     current + (messageId to VoiceTranscriptUiState(transcript = text, isLoading = false))
                 }
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 _voiceTranscripts.update { current ->
                     current + (messageId to VoiceTranscriptUiState(
                         isLoading = false,
@@ -133,6 +136,7 @@ internal class ChatRoomAiCoordinator(
                     current + (message.id to VoiceTranscriptUiState(transcript = text, isLoading = false))
                 }
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 _voiceTranscripts.update { current ->
                     current + (message.id to VoiceTranscriptUiState(
                         isLoading = false,
@@ -157,6 +161,7 @@ internal class ChatRoomAiCoordinator(
             }.onSuccess { result ->
                 _smartToolsState.value = UiState.Success(result)
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 _smartToolsState.value = UiState.Error(err.localizedMessage ?: "تعذر تحليل المحادثة.")
             }
         }
@@ -176,6 +181,7 @@ internal class ChatRoomAiCoordinator(
             }.onSuccess { result ->
                 _smartToolsState.value = UiState.Success(result)
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 _smartToolsState.value = UiState.Error(err.localizedMessage ?: "تعذر تلخيص الرسالة.")
             }
         }

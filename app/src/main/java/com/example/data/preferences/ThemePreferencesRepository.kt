@@ -21,6 +21,7 @@ import com.example.data.model.PrivateUser
 import com.example.ui.theme.AppAccentPalette
 import com.example.ui.theme.BubbleStylePreset
 import com.example.ui.theme.WallpaperPreset
+import com.example.ui.theme.WesalThemeMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -31,11 +32,25 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
+enum class AppLanguage(val tag: String, val nativeLabel: String, val isRtl: Boolean) {
+    ARABIC("ar", "العربية", isRtl = true),
+    ENGLISH("en", "English", isRtl = false);
+
+    companion object {
+        fun fromRaw(raw: String?): AppLanguage = when (raw?.trim()?.lowercase()) {
+            "en", "english" -> ENGLISH
+            else -> ARABIC
+        }
+    }
+}
+
 data class ThemeAppearancePrefs(
     val wallpaperPreset: WallpaperPreset = WallpaperPreset.FROST_CLOUD_MIST,
     val accentPalette: AppAccentPalette = AppAccentPalette.FROST_AZURE,
     val bubbleStyle: BubbleStylePreset = BubbleStylePreset.GLASS_PILL,
     val fontScale: Float = 1f,
+    val themeMode: WesalThemeMode = WesalThemeMode.AUTO,
+    val appLanguage: AppLanguage = AppLanguage.ARABIC,
 )
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "wesal_prefs")
@@ -46,6 +61,8 @@ class ThemePreferencesRepository(private val context: Context) : SessionPreferen
     private val accentPaletteKey = stringPreferencesKey("accent_palette")
     private val bubbleStyleKey = stringPreferencesKey("bubble_style")
     private val fontScaleKey = floatPreferencesKey("font_scale")
+    private val themeModeKey = stringPreferencesKey("theme_mode")
+    private val appLanguageKey = stringPreferencesKey("app_language")
     private val notificationsEnabledKey = booleanPreferencesKey("notifications_enabled")
     private val inAppSoundsEnabledKey = booleanPreferencesKey("in_app_sounds_enabled")
     private val autoBackupEnabledKey = booleanPreferencesKey("auto_backup_enabled")
@@ -119,26 +136,58 @@ class ThemePreferencesRepository(private val context: Context) : SessionPreferen
     private fun scopedName(uid: String?, baseName: String): String =
         if (!uid.isNullOrBlank()) "${uid}__$baseName" else baseName
 
-    private fun isSensitiveOrAccountScopedKeyName(name: String, previousUid: String? = null): Boolean {
-        val unprefixed = name.substringAfter("__", missingDelimiterValue = name)
-        return (!previousUid.isNullOrBlank() && name.startsWith("${previousUid}__")) ||
-            unprefixed.startsWith("draft_") ||
+    private fun isGlobalSessionPointerKeyName(
+        name: String,
+        preserveAutoSignInSuppressed: Boolean,
+    ): Boolean {
+        if (name == "auth_suppress_auto_signin") {
+            return !preserveAutoSignInSuppressed
+        }
+        return name == "device_session_id" ||
+            name == "cached_auth_session_json" ||
+            name == "guest_mode_active" ||
+            name == "guest_local_state_json" ||
+            name == "last_active_firestore_uid"
+    }
+
+    private fun isAccountScopedBaseKeyName(unprefixed: String): Boolean {
+        return unprefixed.startsWith("draft_") ||
             unprefixed.startsWith("chat_wallpaper_") ||
             unprefixed.startsWith("chat_accent_") ||
             unprefixed.startsWith("chat_notif_") ||
             unprefixed.startsWith("chat_mute_until_") ||
+            unprefixed.startsWith("chat_disappear_") ||
+            unprefixed == "locked_chat_ids" ||
             unprefixed == "read_notification_ids" ||
             unprefixed == "reminders_json" ||
             unprefixed == "last_backup_millis" ||
             unprefixed == "last_backup_type" ||
             unprefixed == "last_backup_chat_count" ||
-            unprefixed == "last_backup_message_count" ||
-            unprefixed == "device_session_id" ||
-            unprefixed == "cached_auth_session_json" ||
-            unprefixed == "auth_suppress_auto_signin" ||
-            unprefixed == "guest_mode_active" ||
-            unprefixed == "guest_local_state_json" ||
-            unprefixed == "last_active_firestore_uid"
+            unprefixed == "last_backup_message_count"
+    }
+
+    private fun isSensitiveOrAccountScopedKeyName(
+        name: String,
+        previousUid: String? = null,
+        preserveAutoSignInSuppressed: Boolean = false,
+    ): Boolean {
+        if (isGlobalSessionPointerKeyName(name, preserveAutoSignInSuppressed)) {
+            return true
+        }
+        if (name == "auth_suppress_auto_signin" && preserveAutoSignInSuppressed) {
+            return false
+        }
+        val delimiterIndex = name.indexOf("__")
+        if (delimiterIndex > 0) {
+            val unprefixed = name.substring(delimiterIndex + 2)
+            return if (!previousUid.isNullOrBlank()) {
+                name.startsWith("${previousUid}__")
+            } else {
+                isAccountScopedBaseKeyName(unprefixed) ||
+                    isGlobalSessionPointerKeyName(unprefixed, preserveAutoSignInSuppressed)
+            }
+        }
+        return isAccountScopedBaseKeyName(name)
     }
 
     private suspend fun activeUidOrNull(): String? =
@@ -196,6 +245,14 @@ class ThemePreferencesRepository(private val context: Context) : SessionPreferen
         .map { prefs -> (prefs[fontScaleKey] ?: 1f).coerceIn(0.85f, 1.3f) }
         .distinctUntilChanged()
 
+    val themeModeFlow: Flow<WesalThemeMode> = context.dataStore.data
+        .map { prefs -> resolveSavedThemeMode(prefs) }
+        .distinctUntilChanged()
+
+    val appLanguageFlow: Flow<AppLanguage> = context.dataStore.data
+        .map { prefs -> AppLanguage.fromRaw(prefs[appLanguageKey]) }
+        .distinctUntilChanged()
+
     val themeAppearanceFlow: Flow<ThemeAppearancePrefs> = context.dataStore.data
         .map { prefs ->
             ThemeAppearancePrefs(
@@ -203,10 +260,19 @@ class ThemePreferencesRepository(private val context: Context) : SessionPreferen
                 accentPalette = AppAccentPalette.fromRaw(prefs[accentPaletteKey]),
                 bubbleStyle = BubbleStylePreset.fromRaw(prefs[bubbleStyleKey]),
                 fontScale = (prefs[fontScaleKey] ?: 1f).coerceIn(0.85f, 1.3f),
+                themeMode = resolveSavedThemeMode(prefs),
+                appLanguage = AppLanguage.fromRaw(prefs[appLanguageKey]),
             )
         }
         .distinctUntilChanged()
         .flowOn(Dispatchers.Default)
+
+    private fun resolveSavedThemeMode(prefs: Preferences): WesalThemeMode {
+        val raw = prefs[themeModeKey]
+        if (!raw.isNullOrBlank()) return WesalThemeMode.fromRaw(raw)
+        val palette = AppAccentPalette.fromRaw(prefs[accentPaletteKey])
+        return if (palette.isDark) WesalThemeMode.DARK else WesalThemeMode.AUTO
+    }
 
     val notificationsEnabledFlow: Flow<Boolean> = context.dataStore.data
         .map { prefs -> prefs[notificationsEnabledKey] ?: true }
@@ -365,6 +431,12 @@ class ThemePreferencesRepository(private val context: Context) : SessionPreferen
         }
     }
 
+    suspend fun setThemeMode(mode: WesalThemeMode) {
+        context.dataStore.edit { prefs ->
+            prefs[themeModeKey] = mode.name
+        }
+    }
+
     suspend fun setChatWallpaper(chatId: String, preset: WallpaperPreset?) {
         if (chatId.isBlank()) return
         context.sessionDataStore.edit { prefs ->
@@ -397,6 +469,12 @@ class ThemePreferencesRepository(private val context: Context) : SessionPreferen
     suspend fun setAiFeaturesOptIn(enabled: Boolean) {
         context.dataStore.edit { prefs ->
             prefs[aiFeaturesOptInKey] = enabled
+        }
+    }
+
+    suspend fun setAppLanguage(language: AppLanguage) {
+        context.dataStore.edit { prefs ->
+            prefs[appLanguageKey] = language.tag
         }
     }
 
@@ -513,10 +591,22 @@ class ThemePreferencesRepository(private val context: Context) : SessionPreferen
      * accounts. Pure device preferences (theme palette, font scale, wallpaper preset, notification
      * tone) remain intact in wesal_prefs.
      */
-    suspend fun clearUserSessionDataOnAccountSwitch(previousUid: String? = null) {
+    suspend fun clearUserSessionDataOnAccountSwitch(
+        previousUid: String? = null,
+        preserveAutoSignInSuppressed: Boolean = false,
+    ) {
+        var resolvedDepartingUid = previousUid?.takeIf { it.isNotBlank() }
         context.sessionDataStore.edit { prefs ->
+            val effectivePreviousUid = resolvedDepartingUid
+                ?: prefs[lastActiveFirestoreUidKey]?.takeIf { it.isNotBlank() }
+                ?: decodeCachedSession(prefs[cachedSessionJsonKey].orEmpty())?.uid?.takeIf { it.isNotBlank() }
+            resolvedDepartingUid = effectivePreviousUid
             val keysToRemove = prefs.asMap().keys.filter { key ->
-                isSensitiveOrAccountScopedKeyName(key.name, previousUid)
+                isSensitiveOrAccountScopedKeyName(
+                    name = key.name,
+                    previousUid = effectivePreviousUid,
+                    preserveAutoSignInSuppressed = preserveAutoSignInSuppressed,
+                )
             }
             keysToRemove.forEach { prefs.remove(it) }
             prefs.remove(cachedSessionJsonKey)
@@ -530,10 +620,18 @@ class ThemePreferencesRepository(private val context: Context) : SessionPreferen
             prefs.remove(lastBackupMessageCountKey)
             prefs.remove(deviceSessionIdKey)
             prefs.remove(lastActiveFirestoreUidKey)
+            prefs.remove(stringSetPreferencesKey("locked_chat_ids"))
+            if (!preserveAutoSignInSuppressed) {
+                prefs.remove(autoSignInSuppressedKey)
+            }
         }
         context.dataStore.edit { prefs ->
             val legacySensitive = prefs.asMap().keys.filter { key ->
-                isSensitiveOrAccountScopedKeyName(key.name, previousUid)
+                isSensitiveOrAccountScopedKeyName(
+                    name = key.name,
+                    previousUid = resolvedDepartingUid,
+                    preserveAutoSignInSuppressed = preserveAutoSignInSuppressed,
+                )
             }
             legacySensitive.forEach { prefs.remove(it) }
         }

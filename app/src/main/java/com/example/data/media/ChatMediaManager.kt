@@ -6,7 +6,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
-import android.media.ExifInterface
+import androidx.exifinterface.media.ExifInterface
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -20,9 +20,12 @@ import androidx.core.content.FileProvider
 import com.example.data.model.Message
 import com.example.data.model.MessageType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.util.Locale
 import java.util.UUID
@@ -46,6 +49,7 @@ data class StagedChatMedia(
     val durationMs: Long,
     val originalFileSizeBytes: Long = fileSizeBytes,
     val wasCompressed: Boolean = false,
+    val ownerUid: String = "",
 )
 
 data class StagedChatFile(
@@ -55,6 +59,7 @@ data class StagedChatFile(
     val fileName: String,
     val mimeType: String,
     val fileSizeBytes: Long,
+    val ownerUid: String = "",
 )
 
 enum class UploadPhase {
@@ -237,6 +242,7 @@ object ChatMediaManager {
         }
 
         if (candidateMime != null) {
+            if (candidateMime == "image/svg+xml") return null
             if (candidateMime in SUPPORTED_IMAGE_MIME_TYPES || candidateMime.startsWith("image/")) {
                 if (forcedKind == MediaAttachmentKind.VIDEO) return null
                 return candidateMime to MediaAttachmentKind.IMAGE
@@ -294,10 +300,54 @@ object ChatMediaManager {
         return "$base.$ext"
     }
 
+    private val SAFE_OWNER_UID_REGEX = Regex("[^A-Za-z0-9_\\-]")
+
+    fun stagedMediaDir(context: Context, ownerUid: String? = null): File {
+        val baseDir = File(context.cacheDir, "staged_media")
+        val cleanUid = ownerUid?.trim()?.replace(SAFE_OWNER_UID_REGEX, "_")?.take(64)?.takeIf { it.isNotEmpty() }
+        val targetDir = if (cleanUid != null) File(baseDir, cleanUid) else baseDir
+        targetDir.mkdirs()
+        return targetDir
+    }
+
+    /**
+     * Resolves the app cache root directory for both legacy flat `cache/staged_media/<file>` and
+     * account-scoped `cache/staged_media/<uid>/<file>` paths.
+     */
+    fun resolveStagedCacheRoot(file: File, expectedDirNames: Set<String> = setOf("staged_media")): File? {
+        val parent = file.parentFile ?: return null
+        if (parent.name in expectedDirNames) return parent.parentFile
+        val grandParent = parent.parentFile ?: return null
+        if (grandParent.name in expectedDirNames) return grandParent.parentFile
+        return null
+    }
+
+    fun isPathOwnedByAccount(
+        filePath: String?,
+        ownerUid: String?,
+        allowLegacyFlat: Boolean = false,
+    ): Boolean {
+        if (filePath.isNullOrBlank()) return false
+        val cleanUid = ownerUid?.trim()?.replace(SAFE_OWNER_UID_REGEX, "_")?.take(64)?.takeIf { it.isNotEmpty() }
+            ?: return false
+        val rawFile = File(filePath)
+        val file = runCatching { rawFile.canonicalFile }.getOrElse { rawFile }
+        val parent = file.parentFile ?: return false
+        val grandParent = parent.parentFile
+        if (grandParent?.name == "staged_media") {
+            return parent.name == cleanUid
+        }
+        if (parent.name == "staged_media") {
+            return allowLegacyFlat
+        }
+        return false
+    }
+
     suspend fun inspectAndStageMediaUri(
         context: Context,
         uri: Uri,
         forcedKind: MediaAttachmentKind? = null,
+        ownerUid: String? = null,
     ): Result<StagedChatMedia> = withContext(Dispatchers.IO) {
         runCatching {
             val resolver = context.contentResolver
@@ -350,7 +400,8 @@ object ChatMediaManager {
             validateFileSizeBytes(queriedSize).getOrThrow()
 
             val localId = UUID.randomUUID().toString().replace("-", "").take(16)
-            val stagedDir = File(context.cacheDir, "staged_media").apply { mkdirs() }
+            val cleanOwnerUid = ownerUid?.trim().orEmpty()
+            val stagedDir = stagedMediaDir(context, cleanOwnerUid)
             val tempExt = initialMimePair?.let { extensionForMime(it.first, it.second) } ?: "bin"
             val initialStagedFile = File(stagedDir, "${localId}.$tempExt")
 
@@ -358,13 +409,24 @@ object ChatMediaManager {
                 ?: throw IllegalStateException("تعذر فتح الملف المختار. قد يكون غير متاح محلياً")
 
             var totalBytes = 0L
+            val callerContext = currentCoroutineContext()
             try {
                 inputStream.use { input ->
                     FileOutputStream(initialStagedFile).use { output ->
                         val buffer = ByteArray(64 * 1024)
+                        var zeroReadCount = 0
                         while (true) {
+                            callerContext.ensureActive()
                             val read = input.read(buffer)
-                            if (read <= 0) break
+                            if (read == -1) break
+                            if (read == 0) {
+                                zeroReadCount++
+                                if (zeroReadCount > 32) {
+                                    throw IOException("Media input stream stalled returning 0 bytes")
+                                }
+                                continue
+                            }
+                            zeroReadCount = 0
                             totalBytes += read
                             if (totalBytes > MAX_CHAT_MEDIA_BYTES) {
                                 throw IllegalArgumentException(
@@ -482,6 +544,7 @@ object ChatMediaManager {
                 durationMs = durationMs,
                 originalFileSizeBytes = authoritativeSize,
                 wasCompressed = wasCompressed,
+                ownerUid = cleanOwnerUid,
             )
         }
     }
@@ -603,6 +666,35 @@ object ChatMediaManager {
         }
     }
 
+    /**
+     * Idempotently deletes staged files only if they are not referenced by any active outbox
+     * message, upload operation, or in-flight enqueue step.
+     */
+    fun cleanupStagedFilesIfUnreferenced(
+        stagedFilePath: String?,
+        thumbnailFilePath: String?,
+        protectedPaths: Set<String>,
+    ) {
+        val normalizedProtected = if (protectedPaths.isEmpty()) {
+            emptySet()
+        } else {
+            protectedPaths.flatMap { raw ->
+                val f = File(raw)
+                listOfNotNull(f.absolutePath, runCatching { f.canonicalPath }.getOrNull())
+            }.toSet()
+        }
+        fun deleteIfSafe(path: String?) {
+            if (path.isNullOrBlank()) return
+            val file = File(path)
+            val abs = file.absolutePath
+            val canon = runCatching { file.canonicalPath }.getOrNull()
+            if (abs in normalizedProtected || (canon != null && canon in normalizedProtected)) return
+            runCatching { if (file.exists()) file.delete() }
+        }
+        deleteIfSafe(stagedFilePath)
+        deleteIfSafe(thumbnailFilePath)
+    }
+
     fun promoteStagedFileToMediaCache(
         context: Context,
         stagedFilePath: String,
@@ -614,8 +706,9 @@ object ChatMediaManager {
         val cacheDir = File(context.cacheDir, "media_cache").apply { mkdirs() }
         val safeKey = cacheKey.replace(Regex("[^a-zA-Z0-9._-]"), "_")
         val dest = File(cacheDir, "${safeKey}.${extension.ifBlank { "bin" }}")
-        src.copyTo(dest, overwrite = true)
-        dest
+        MediaCompressor.writeStreamAtomicallyToFile(dest) { out ->
+            src.inputStream().use { input -> MediaCompressor.streamCopyWithCancellation(input, out, bufferSize = 32 * 1024) }
+        }.getOrThrow()
     }.getOrNull()
 
     fun cachedMediaFileIfExists(
@@ -670,14 +763,9 @@ object ChatMediaManager {
             if (!fallbackBase64.isNullOrBlank()) {
                 val bytes = Base64.decode(fallbackBase64, Base64.DEFAULT)
                 if (bytes.isNotEmpty()) {
-                    val tmp = File(cacheDir, "${safeKey}.$ext.tmp")
-                    FileOutputStream(tmp).use { it.write(bytes) }
-                    if (tmp.renameTo(targetFile)) {
-                        return@runCatching targetFile
-                    }
-                    tmp.copyTo(targetFile, overwrite = true)
-                    tmp.delete()
-                    return@runCatching targetFile
+                    return@runCatching MediaCompressor.writeStreamAtomicallyToFile(targetFile) { out ->
+                        out.write(bytes)
+                    }.getOrThrow()
                 }
             }
 
@@ -754,9 +842,17 @@ object ChatMediaManager {
                 }
                 val itemUri = context.contentResolver.insert(collection, values)
                     ?: throw IllegalStateException("تعذر إنشاء ملف في معرض الجهاز")
+                val callerContext = currentCoroutineContext()
                 try {
                     context.contentResolver.openOutputStream(itemUri)?.use { out ->
-                        localFile.inputStream().use { input -> input.copyTo(out) }
+                        localFile.inputStream().use { input ->
+                            MediaCompressor.streamCopyWithCancellation(
+                                input = input,
+                                output = out,
+                                bufferSize = 32 * 1024,
+                                checkCancellation = { callerContext.ensureActive() },
+                            )
+                        }
                     } ?: throw IllegalStateException("تعذر الكتابة إلى معرض الجهاز")
                     values.clear()
                     values.put(MediaStore.MediaColumns.IS_PENDING, 0)
@@ -770,7 +866,17 @@ object ChatMediaManager {
                 // On API < 29 avoid requesting broad legacy storage permissions; copy into shared cache and open share/save chooser
                 val shareDir = File(context.cacheDir, "shared_files").apply { mkdirs() }
                 val shareFile = File(shareDir, displayName)
-                localFile.copyTo(shareFile, overwrite = true)
+                val callerContext = currentCoroutineContext()
+                MediaCompressor.writeStreamAtomicallyToFile(shareFile) { out ->
+                    localFile.inputStream().use { input ->
+                        MediaCompressor.streamCopyWithCancellation(
+                            input = input,
+                            output = out,
+                            bufferSize = 32 * 1024,
+                            checkCancellation = { callerContext.ensureActive() },
+                        )
+                    }
+                }.getOrThrow()
                 val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", shareFile)
                 val intent = Intent(Intent.ACTION_SEND).apply {
                     type = mime
@@ -816,7 +922,17 @@ object ChatMediaManager {
             )
             val shareDir = File(context.cacheDir, "shared_files").apply { mkdirs() }
             val shareFile = File(shareDir, shareName)
-            localFile.copyTo(shareFile, overwrite = true)
+            val callerContext = currentCoroutineContext()
+            MediaCompressor.writeStreamAtomicallyToFile(shareFile) { out ->
+                localFile.inputStream().use { input ->
+                    MediaCompressor.streamCopyWithCancellation(
+                        input = input,
+                        output = out,
+                        bufferSize = 32 * 1024,
+                        checkCancellation = { callerContext.ensureActive() },
+                    )
+                }
+            }.getOrThrow()
             val contentUri = FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.fileprovider",
@@ -868,6 +984,7 @@ object ChatMediaManager {
     suspend fun inspectAndStageFileUri(
         context: Context,
         uri: Uri,
+        ownerUid: String? = null,
     ): Result<StagedChatFile> = withContext(Dispatchers.IO) {
         runCatching {
             val resolver = context.contentResolver
@@ -921,20 +1038,32 @@ object ChatMediaManager {
                 fallbackBase = "file_$localId",
                 ext = ext,
             )
-            val stagedDir = File(context.cacheDir, "staged_media").apply { mkdirs() }
+            val cleanOwnerUid = ownerUid?.trim().orEmpty()
+            val stagedDir = stagedMediaDir(context, cleanOwnerUid)
             val stagedFile = File(stagedDir, "${localId}.$ext")
 
             val inputStream = runCatching { resolver.openInputStream(uri) }.getOrNull()
                 ?: throw IllegalStateException("تعذر فتح الملف المختار. قد يكون غير متاح محلياً")
 
             var totalBytes = 0L
+            val callerContext = currentCoroutineContext()
             try {
                 inputStream.use { input ->
                     FileOutputStream(stagedFile).use { output ->
                         val buffer = ByteArray(64 * 1024)
+                        var zeroReadCount = 0
                         while (true) {
+                            callerContext.ensureActive()
                             val read = input.read(buffer)
-                            if (read <= 0) break
+                            if (read == -1) break
+                            if (read == 0) {
+                                zeroReadCount++
+                                if (zeroReadCount > 32) {
+                                    throw IOException("Document input stream stalled returning 0 bytes")
+                                }
+                                continue
+                            }
+                            zeroReadCount = 0
                             totalBytes += read
                             if (totalBytes > MAX_CHAT_MEDIA_BYTES) {
                                 throw IllegalArgumentException(
@@ -968,6 +1097,7 @@ object ChatMediaManager {
                 fileName = safeFileName,
                 mimeType = mimeType,
                 fileSizeBytes = authoritativeSize,
+                ownerUid = cleanOwnerUid,
             )
         }
     }
@@ -998,8 +1128,18 @@ object ChatMediaManager {
                 ?.let(::File)
                 ?.takeIf { it.exists() && it.length() > 0L }
 
+            val callerContext = currentCoroutineContext()
             if (localSourceFile != null && (!cacheFile.exists() || cacheFile.length() <= 0L)) {
-                localSourceFile.copyTo(cacheFile, overwrite = true)
+                MediaCompressor.writeStreamAtomicallyToFile(cacheFile) { out ->
+                    localSourceFile.inputStream().use { input ->
+                        MediaCompressor.streamCopyWithCancellation(
+                            input = input,
+                            output = out,
+                            bufferSize = 32 * 1024,
+                            checkCancellation = { callerContext.ensureActive() },
+                        )
+                    }
+                }.getOrThrow()
             }
 
             if (!cacheFile.exists() || cacheFile.length() <= 0L) {
@@ -1019,7 +1159,9 @@ object ChatMediaManager {
                 if (!resolved && !message.mediaBase64.isNullOrBlank()) {
                     val bytes = Base64.decode(message.mediaBase64, Base64.DEFAULT)
                     if (bytes.isNotEmpty()) {
-                        cacheFile.writeBytes(bytes)
+                        MediaCompressor.writeStreamAtomicallyToFile(cacheFile) { out ->
+                            out.write(bytes)
+                        }.getOrThrow()
                         resolved = true
                     }
                 }
@@ -1030,7 +1172,16 @@ object ChatMediaManager {
 
             val shareDir = File(context.cacheDir, "shared_files").apply { mkdirs() }
             val openFile = File(shareDir, safeName)
-            cacheFile.copyTo(openFile, overwrite = true)
+            MediaCompressor.writeStreamAtomicallyToFile(openFile) { out ->
+                cacheFile.inputStream().use { input ->
+                    MediaCompressor.streamCopyWithCancellation(
+                        input = input,
+                        output = out,
+                        bufferSize = 32 * 1024,
+                        checkCancellation = { callerContext.ensureActive() },
+                    )
+                }
+            }.getOrThrow()
 
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", openFile)
             val viewIntent = Intent(Intent.ACTION_VIEW).apply {

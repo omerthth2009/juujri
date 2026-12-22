@@ -36,39 +36,40 @@ import com.example.data.preferences.ThemePreferencesRepository
 import com.example.data.repository.auth.AuthCloudBackupDelegate
 import com.example.data.repository.auth.AuthContactsDelegate
 import com.example.data.repository.auth.AuthProfileUsernameDelegate
+import com.example.data.auth.AccountDeletionSagaState
+import com.example.data.auth.AccountDeletionSagaStore
+import com.example.data.auth.AccountDeletionStage
+import com.example.data.auth.InMemoryAccountDeletionSagaStore
+import com.example.data.auth.SharedPrefsAccountDeletionSagaStore
+import com.example.lifecycle.ErrorDomain
+import com.example.lifecycle.WesalCrashlytics
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthRecentLoginRequiredException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Source
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelChildren
-import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
-
-fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
-    val listener = FirebaseAuth.AuthStateListener { auth ->
-        trySend(auth.currentUser)
-    }
-    addAuthStateListener(listener)
-    awaitClose { removeAuthStateListener(listener) }
-}
 
 data class UploadedAvatarResult(
     val downloadUrl: String,
@@ -77,14 +78,25 @@ data class UploadedAvatarResult(
     val isInlineFallback: Boolean = false,
 )
 
+/**
+ * Identity, profile, contacts, device sessions, and cloud backup repository layer.
+ *
+ * Package `com.example.data.repository` isolates Firestore/Auth/Supabase mutations and
+ * shared real-time snapshot flows from Jetpack Compose UI and domain orchestration.
+ */
 open class AuthRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth,
     private val storageRepository: SupabaseStorageRepository = SupabaseStorageRepository.getInstance(),
+    private val deletionSagaStore: AccountDeletionSagaStore = InMemoryAccountDeletionSagaStore(),
 ) {
     constructor(context: Context) : this(
-        FirestoreProvider.getInstance(context)
+        db = FirestoreProvider.getInstance(context),
+        storageRepository = SupabaseStorageRepository.getInstance(),
+        deletionSagaStore = SharedPrefsAccountDeletionSagaStore(context),
     )
+
+    private val accountDeletionMutex = Mutex()
 
     private val repoCacheScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -310,8 +322,15 @@ open class AuthRepository(
     suspend fun setCloudWallpaperPreset(presetName: String): Result<Unit> =
         profileUsernameDelegate.setCloudWallpaperPreset(presetName)
 
-    suspend fun syncFcmToken(tokenOverride: String? = null): Result<Unit> =
-        profileUsernameDelegate.syncFcmToken(tokenOverride)
+    suspend fun syncFcmToken(
+        tokenOverride: String? = null,
+        expectedUid: String? = null,
+        propagateFailures: Boolean = false,
+    ): Result<Unit> = profileUsernameDelegate.syncFcmToken(
+        tokenOverride = tokenOverride,
+        expectedUid = expectedUid,
+        propagateFailures = propagateFailures,
+    )
 
     suspend fun updatePresenceStatus(status: PresenceStatus, customText: String): Result<Unit> =
         profileUsernameDelegate.updatePresenceStatus(status, customText)
@@ -607,67 +626,253 @@ open class AuthRepository(
         }
     }
 
-    suspend fun deleteAccount(credentialManager: CredentialManager): Result<Unit> = withContext(Dispatchers.IO) {
-        try {
-            val user = auth.currentUser ?: return@withContext Result.failure(IllegalStateException("لا يوجد حساب مسجل"))
-            val lastSignInMs = user.metadata?.lastSignInTimestamp ?: 0L
-            if (lastSignInMs > 0L && (System.currentTimeMillis() - lastSignInMs) > 4L * 60_000L) {
-                return@withContext Result.failure(
-                    IllegalStateException("لأسباب أمنية، يرجى تسجيل الخروج وإعادة تسجيل الدخول مجدداً ثم المحاولة لحذف الحساب")
-                )
-            }
-            val uid = user.uid
-            runCatching {
-                val userDoc = db.collection("users").document(uid).get().await()
-                extractOwnedAvatarStoragePath(userDoc.getString("photoUrl"), uid)?.let { avatarPath ->
-                    runCatching { storageRepository.deleteObject(avatarPath) }
-                }
-                val normalized = userDoc.getString("normalizedUsername")
-                    ?: userDoc.getString("username")?.lowercase()
-                if (!normalized.isNullOrBlank()) {
-                    val usernameRef = db.collection("usernames").document(normalized)
-                    val usernameSnap = usernameRef.get().await()
-                    if (usernameSnap.exists() && usernameSnap.getString("uid") == uid) {
-                        usernameRef.delete().await()
-                    }
-                }
-                suspend fun deleteQueryDocsInBatches(docs: List<DocumentSnapshot>) {
-                    docs.chunked(200).forEach { chunk ->
-                        val batch = db.batch()
-                        chunk.forEach { batch.delete(it.reference) }
-                        batch.commit().await()
-                    }
-                }
-                val backups = db.collection("users").document(uid).collection("backups").get().await()
-                backups.documents.forEach { backupDoc ->
-                    val chunks = backupDoc.reference.collection("chunks").get().await()
-                    deleteQueryDocsInBatches(chunks.documents)
-                    backupDoc.reference.delete().await()
-                }
-                listOf(
-                    "restoredMessages",
-                    "scheduledMessages",
-                    "outboxMessages",
-                    "sessions",
-                    "bookmarks",
-                    "notifications",
-                    "contacts",
-                ).forEach { subCol ->
-                    val snap = db.collection("users").document(uid).collection(subCol).get().await()
-                    deleteQueryDocsInBatches(snap.documents)
-                }
-                db.collection("users").document(uid).delete().await()
-                db.collection("directory").document(uid).delete().await()
-            }
-            user.delete().await()
-            runCatching { credentialManager.clearCredentialState(ClearCredentialStateRequest()) }
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
+    fun getAccountDeletionState(uid: String): AccountDeletionSagaState =
+        deletionSagaStore.load(uid)
+
+    fun hasPendingAccountDeletion(uid: String): Boolean {
+        if (uid.isBlank()) return false
+        val state = deletionSagaStore.load(uid)
+        return state.completedStages.isNotEmpty() && AccountDeletionStage.COMPLETED !in state.completedStages
     }
+
+    suspend fun deleteAccount(credentialManager: CredentialManager): Result<Unit> =
+        accountDeletionMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val user = auth.currentUser
+                    ?: return@withContext Result.failure(IllegalStateException("لا يوجد حساب مسجل"))
+                val uid = user.uid
+                var sagaState = deletionSagaStore.load(uid)
+
+                fun persistStageDone(
+                    stage: AccountDeletionStage,
+                    username: String? = sagaState.cachedNormalizedUsername,
+                    avatarPath: String? = sagaState.cachedAvatarStoragePath,
+                    pendingReauth: Boolean = false,
+                ) {
+                    sagaState = sagaState.copy(
+                        completedStages = sagaState.completedStages + stage,
+                        cachedNormalizedUsername = username,
+                        cachedAvatarStoragePath = avatarPath,
+                        pendingReauth = pendingReauth,
+                        lastFailedStage = null,
+                        lastErrorMessage = null,
+                        updatedAtMillis = System.currentTimeMillis(),
+                    )
+                    deletionSagaStore.save(sagaState)
+                }
+
+                fun persistStageFailure(
+                    stage: AccountDeletionStage,
+                    error: Throwable,
+                    pendingReauth: Boolean = sagaState.pendingReauth,
+                ) {
+                    sagaState = sagaState.copy(
+                        pendingReauth = pendingReauth,
+                        lastFailedStage = stage,
+                        lastErrorMessage = error.localizedMessage ?: error.javaClass.simpleName,
+                        updatedAtMillis = System.currentTimeMillis(),
+                    )
+                    deletionSagaStore.save(sagaState)
+                }
+
+                fun isStorageMissingError(error: Throwable?): Boolean {
+                    val msg = error?.localizedMessage?.lowercase().orEmpty()
+                    return msg.contains("404") || msg.contains("not found") || msg.contains("object not found")
+                }
+
+                var currentStage = AccountDeletionStage.PRECHECK_REAUTH
+                try {
+                    // Stage 1: Verify recent login BEFORE mutating or deleting user data.
+                    val lastSignInMs = user.metadata?.lastSignInTimestamp ?: 0L
+                    if (lastSignInMs > 0L && (System.currentTimeMillis() - lastSignInMs) > 4L * 60_000L) {
+                        val staleErr = IllegalStateException(
+                            "لأسباب أمنية، يرجى تسجيل الخروج وإعادة تسجيل الدخول مجدداً ثم المحاولة لحذف الحساب"
+                        )
+                        persistStageFailure(AccountDeletionStage.PRECHECK_REAUTH, staleErr, pendingReauth = true)
+                        return@withContext Result.failure(staleErr)
+                    }
+                    persistStageDone(AccountDeletionStage.PRECHECK_REAUTH, pendingReauth = false)
+
+                    val userRef = db.collection("users").document(uid)
+                    val dirRef = db.collection("directory").document(uid)
+                    val userSnap = runCatching { userRef.get(Source.SERVER).await() }.getOrElse {
+                        userRef.get().await()
+                    }
+                    val capturedUsername = sagaState.cachedNormalizedUsername
+                        ?: userSnap.getString("normalizedUsername")?.takeIf { it.isNotBlank() }
+                        ?: userSnap.getString("username")?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+                    val capturedAvatarPath = sagaState.cachedAvatarStoragePath
+                        ?: extractOwnedAvatarStoragePath(userSnap.getString("photoUrl"), uid)
+                    if (capturedUsername != sagaState.cachedNormalizedUsername ||
+                        capturedAvatarPath != sagaState.cachedAvatarStoragePath
+                    ) {
+                        sagaState = sagaState.copy(
+                            cachedNormalizedUsername = capturedUsername,
+                            cachedAvatarStoragePath = capturedAvatarPath,
+                            updatedAtMillis = System.currentTimeMillis(),
+                        )
+                        deletionSagaStore.save(sagaState)
+                    }
+
+                    // Stage 2: Delete uploaded avatar media from Supabase if present.
+                    currentStage = AccountDeletionStage.CLEAN_AVATAR_STORAGE
+                    if (currentStage !in sagaState.completedStages) {
+                        if (!capturedAvatarPath.isNullOrBlank()) {
+                            val delRes = storageRepository.deleteObject(capturedAvatarPath)
+                            val delErr = delRes.exceptionOrNull()
+                            if (delErr != null && !isStorageMissingError(delErr)) {
+                                throw delErr
+                            }
+                        }
+                        persistStageDone(currentStage)
+                    }
+
+                    // Stage 3: Delete user-authored statuses and their Supabase media in paginated chunks.
+                    currentStage = AccountDeletionStage.CLEAN_STATUSES
+                    if (currentStage !in sagaState.completedStages) {
+                        while (true) {
+                            val statusSnap = db.collection("statuses")
+                                .whereEqualTo("authorId", uid)
+                                .limit(100L)
+                                .get()
+                                .await()
+                            if (statusSnap.isEmpty) break
+                            for (doc in statusSnap.documents) {
+                                val statusPath = doc.getString("storagePath")?.takeIf { it.isNotBlank() }
+                                if (statusPath != null) {
+                                    val delRes = storageRepository.deleteObject(statusPath)
+                                    val delErr = delRes.exceptionOrNull()
+                                    if (delErr != null && !isStorageMissingError(delErr)) {
+                                        throw delErr
+                                    }
+                                }
+                            }
+                            statusSnap.documents.chunked(200).forEach { chunk ->
+                                val batch = db.batch()
+                                chunk.forEach { batch.delete(it.reference) }
+                                batch.commit().await()
+                            }
+                        }
+                        persistStageDone(currentStage)
+                    }
+
+                    // Stage 4: Delete cloud backup manifests and their chunk subcollections.
+                    currentStage = AccountDeletionStage.CLEAN_BACKUPS
+                    if (currentStage !in sagaState.completedStages) {
+                        while (true) {
+                            val backups = userRef.collection("backups").limit(50L).get().await()
+                            if (backups.isEmpty) break
+                            for (backupDoc in backups.documents) {
+                                while (true) {
+                                    val chunks = backupDoc.reference.collection("chunks").limit(200L).get().await()
+                                    if (chunks.isEmpty) break
+                                    val chunkBatch = db.batch()
+                                    chunks.documents.forEach { chunkBatch.delete(it.reference) }
+                                    chunkBatch.commit().await()
+                                }
+                                backupDoc.reference.delete().await()
+                            }
+                        }
+                        persistStageDone(currentStage)
+                    }
+
+                    // Stage 5: Delete all user-owned subcollections in paginated batches.
+                    currentStage = AccountDeletionStage.CLEAN_SUBCOLLECTIONS
+                    if (currentStage !in sagaState.completedStages) {
+                        val subCollections = listOf(
+                            "restoredMessages",
+                            "scheduledMessages",
+                            "outboxMessages",
+                            "sessions",
+                            "bookmarks",
+                            "notifications",
+                            "contacts",
+                        )
+                        for (subCol in subCollections) {
+                            while (true) {
+                                val snap = userRef.collection(subCol).limit(200L).get().await()
+                                if (snap.isEmpty) break
+                                val batch = db.batch()
+                                snap.documents.forEach { batch.delete(it.reference) }
+                                batch.commit().await()
+                            }
+                        }
+                        persistStageDone(currentStage)
+                    }
+
+                    // Stage 6: Release owned username reservation before removing profile docs.
+                    currentStage = AccountDeletionStage.RELEASE_USERNAME
+                    val currentNormalized = capturedUsername
+                        ?: userSnap.getString("normalizedUsername")?.takeIf { it.isNotBlank() }
+                        ?: userSnap.getString("username")?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+                    if (currentStage !in sagaState.completedStages || !currentNormalized.isNullOrBlank()) {
+                        if (!currentNormalized.isNullOrBlank()) {
+                            val usernameRef = db.collection("usernames").document(currentNormalized)
+                            val usernameSnap = usernameRef.get().await()
+                            if (usernameSnap.exists() && usernameSnap.getString("uid") == uid) {
+                                usernameRef.delete().await()
+                            }
+                        }
+                        persistStageDone(currentStage, username = currentNormalized)
+                    }
+
+                    // Stage 7: Atomically delete profile & directory docs (also re-clean if re-sync recreated them).
+                    currentStage = AccountDeletionStage.DELETE_PROFILE_AND_DIRECTORY
+                    val dirExists = runCatching { dirRef.get().await().exists() }.getOrDefault(true)
+                    if (currentStage !in sagaState.completedStages || userSnap.exists() || dirExists) {
+                        val deleteBatch = db.batch()
+                        deleteBatch.delete(userRef)
+                        deleteBatch.delete(dirRef)
+                        deleteBatch.commit().await()
+                        persistStageDone(currentStage)
+                    }
+
+                    // Safety invariant: NEVER delete Firebase Auth identity until all prior cleanup stages are recorded.
+                    if (!sagaState.hasCompletedAllCleanupBeforeAuthDelete()) {
+                        throw IllegalStateException("تعذر التحقق من اكتمال مراحل تنظيف البيانات قبل حذف الهوية")
+                    }
+
+                    // Stage 8: Delete Firebase Authentication identity last.
+                    currentStage = AccountDeletionStage.DELETE_AUTH_USER
+                    user.delete().await()
+                    persistStageDone(AccountDeletionStage.DELETE_AUTH_USER)
+                    persistStageDone(AccountDeletionStage.COMPLETED)
+                    deletionSagaStore.clear(uid)
+                    runCatching { credentialManager.clearCredentialState(ClearCredentialStateRequest()) }
+                    Result.success(Unit)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: FirebaseAuthRecentLoginRequiredException) {
+                    persistStageFailure(currentStage, e, pendingReauth = true)
+                    WesalCrashlytics.logWarning(
+                        domain = ErrorDomain.AUTH,
+                        stage = "account_deletion_reauth_required",
+                        message = "Firebase Auth required recent login at stage $currentStage",
+                        throwable = e,
+                    )
+                    Result.failure(
+                        IllegalStateException(
+                            "تم تنظيف البيانات المحفوظة، ولكن يلزم تسجيل الخروج وإعادة تسجيل الدخول مجدداً لإكمال حذف حساب المصادقة النهائي",
+                            e,
+                        )
+                    )
+                } catch (e: Exception) {
+                    persistStageFailure(currentStage, e)
+                    WesalCrashlytics.logWarning(
+                        domain = ErrorDomain.AUTH,
+                        stage = "account_deletion_stage_failed",
+                        message = "Account deletion interrupted at stage $currentStage",
+                        throwable = e,
+                    )
+                    Result.failure(
+                        IllegalStateException(
+                            "تعذر إكمال حذف الحساب في مرحلة ${currentStage.name}؛ تم حفظ التقدم ويمكنك إعادة المحاولة بأمان",
+                            e,
+                        )
+                    )
+                }
+            }
+        }
 
     suspend fun prepareRemoteSignOut(uid: String) {
         withContext(NonCancellable) {
@@ -708,9 +913,7 @@ open class AuthRepository(
     }
 
     companion object {
-        internal fun extractOwnedAvatarStoragePath(photoUrl: String?, uid: String): String? {
-            val cleanUid = uid.trim()
-            if (cleanUid.isBlank()) return null
+        internal fun extractAvatarStoragePath(photoUrl: String?): String? {
             val raw = photoUrl?.trim()?.takeIf { it.isNotBlank() } ?: return null
             val withoutQuery = raw.substringBefore('?').substringBefore('#')
             val markers = listOf(
@@ -725,13 +928,22 @@ open class AuthRepository(
                 withoutQuery.startsWith("avatars/") -> withoutQuery
                 else -> return null
             }.trimStart('/')
-            if (!extracted.startsWith("avatars/$cleanUid/") ||
+            if (!extracted.startsWith("avatars/") ||
                 extracted.contains("..") ||
                 extracted.contains("\\")
             ) {
                 return null
             }
+            val segments = extracted.split('/').filter { it.isNotEmpty() }
+            if (segments.size < 3) return null
             return extracted
+        }
+
+        internal fun extractOwnedAvatarStoragePath(photoUrl: String?, uid: String): String? {
+            val cleanUid = uid.trim()
+            if (cleanUid.isBlank()) return null
+            val extracted = extractAvatarStoragePath(photoUrl) ?: return null
+            return extracted.takeIf { it.startsWith("avatars/$cleanUid/") }
         }
     }
 }

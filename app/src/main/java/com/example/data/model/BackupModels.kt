@@ -38,7 +38,21 @@ data class RestoreMergeSummary(
     val archivedPeerMessages: Int = 0,
     val mergedContacts: Int = 0,
     val mergedFolders: Int = 0,
-)
+    val failedContacts: Int = 0,
+    val failedChats: Int = 0,
+    val failedOwnMessages: Int = 0,
+    val failedArchivedMessages: Int = 0,
+    val directorySyncFailed: Boolean = false,
+    val chunkReadFailed: Boolean = false,
+    val warnings: List<String> = emptyList(),
+) {
+    val totalFailures: Int
+        get() = failedContacts + failedChats + failedOwnMessages + failedArchivedMessages +
+            (if (directorySyncFailed) 1 else 0) + (if (chunkReadFailed) 1 else 0)
+
+    val hasPartialFailures: Boolean
+        get() = totalFailures > 0 || warnings.isNotEmpty()
+}
 
 @Immutable
 @Keep

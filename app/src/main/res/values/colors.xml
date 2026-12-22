@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="white">#FFFFFFFF</color>
     <color name="wesal_canvas_base">#FFF2F5FA</color>
-    <color name="wesal_brand_blue">#FF2B6CE6</color>
+    <color name="wesal_brand_blue">#FF1A3779</color>
 </resources>

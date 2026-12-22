@@ -1,13 +1,18 @@
 package com.example
 
 import android.content.Context
+import android.content.Intent
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.ai.AppCheckDebugInspector
 import com.example.data.ai.AppCheckDebugSnapshot
 import com.example.data.ai.configureAppCheck
 import com.example.data.ai.resetAppCheckForTest
+import com.google.android.gms.tasks.Tasks
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
+import com.google.firebase.appcheck.AppCheckProvider
+import com.google.firebase.appcheck.AppCheckProviderFactory
+import com.google.firebase.appcheck.AppCheckToken
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.debug.internal.DebugAppCheckProvider
@@ -54,34 +59,38 @@ class AppCheckDebugInspectorTest {
     }
 
     @Test
-    fun `t1 verify DebugAppCheckProviderFactory, registered debug secret, and live getToken(false)`() {
+    fun `t1 verify DebugAppCheckProviderFactory, intent debug secret storage, and offline getToken(false)`() {
         val firebaseApp = FirebaseApp.getInstance()
         val persistenceKey = firebaseApp.persistenceKey
+        val testDebugToken = "test-debug-token-offline-0001"
+        val intent = Intent().apply {
+            putExtra("FIREBASE_APPCHECK_DEBUG_TOKEN", testDebugToken)
+        }
 
-        // 1 & 2. Ensure App Check is configured (WesalApplication.onCreate also calls this with null Intent).
-        configureAppCheck(appContext, null)
+        configureAppCheck(appContext, intent)
 
         val storedSecret = AppCheckDebugInspector.readSdkStoredDebugSecret(appContext)
         val sdkStorageSecret = StorageHelper(appContext, persistenceKey).retrieveDebugSecret()
-        assertEquals("172254ff-b851-49ae-a0bc-0b48680d696f", storedSecret)
-        assertEquals("172254ff-b851-49ae-a0bc-0b48680d696f", sdkStorageSecret)
+        assertEquals(testDebugToken, storedSecret)
+        assertEquals(testDebugToken, sdkStorageSecret)
 
-        val provider = DebugAppCheckProviderFactory.getInstance().create(firebaseApp)
-        assertTrue(provider is DebugAppCheckProvider)
+        val debugProvider = DebugAppCheckProviderFactory.getInstance().create(firebaseApp)
+        assertTrue(debugProvider is DebugAppCheckProvider)
 
-        println("APPCHECK_VERIFY_PROJECT_ID=${firebaseApp.options.projectId}")
-        println("APPCHECK_VERIFY_APP_ID=${firebaseApp.options.applicationId}")
-        println("APPCHECK_VERIFY_API_KEY_PREFIX=${firebaseApp.options.apiKey.take(12)}")
-        println("APPCHECK_VERIFY_PERSISTENCE_KEY=$persistenceKey")
-        println("APPCHECK_VERIFY_STORED_SECRET=$sdkStorageSecret")
-        println("APPCHECK_VERIFY_PROVIDER_CLASS=${provider::class.java.name}")
+        // Install an offline mock AppCheckProvider so getToken(false) verifies cleanly without network I/O.
+        val fakeToken = object : AppCheckToken() {
+            override fun getToken(): String = "mock-offline-appcheck-token"
+            override fun getExpireTimeMillis(): Long = System.currentTimeMillis() + 3_600_000L
+        }
+        FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+            AppCheckProviderFactory {
+                AppCheckProvider { Tasks.forResult(fakeToken) }
+            }
+        )
 
-        // 3. Call FirebaseAppCheck.getInstance().getToken(false) and pump main looper while awaiting completion.
         val latch = CountDownLatch(1)
         var tokenValue: String? = null
-        var tokenErrorClass: String? = null
         var tokenErrorMessage: String? = null
-        var taskErrorClass: String? = null
         var taskErrorMessage: String? = null
 
         val directExecutor = Executor { runnable -> runnable.run() }
@@ -89,56 +98,43 @@ class AppCheckDebugInspectorTest {
             .getToken(false)
             .addOnCompleteListener(directExecutor) { task ->
                 if (task.isSuccessful) {
-                    val res = task.result
-                    tokenValue = res?.token
-                    val tokenErr = res?.error
-                    tokenErrorClass = tokenErr?.javaClass?.name
-                    tokenErrorMessage = tokenErr?.message
+                    tokenValue = task.result?.token
+                    tokenErrorMessage = task.result?.error?.message
                 } else {
-                    val ex = task.exception
-                    taskErrorClass = ex?.javaClass?.name
-                    taskErrorMessage = ex?.message
+                    taskErrorMessage = task.exception?.message
                 }
                 latch.countDown()
             }
 
-        val deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(15)
+        val deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
         while (latch.count > 0 && System.nanoTime() < deadlineNanos) {
             Shadows.shadowOf(appContext.mainLooper).idle()
-            Thread.sleep(25)
+            Thread.sleep(20)
         }
-        val completed = latch.count == 0L
 
-        val appCheckLogs = ShadowLog.getLogs().filter {
-            it.tag.contains("AppCheck", ignoreCase = true) ||
-                it.msg.contains("AppCheck", ignoreCase = true) ||
-                it.msg.contains("debug", ignoreCase = true) ||
-                it.tag.contains("NetworkClient", ignoreCase = true)
-        }
-        println("APPCHECK_VERIFY_LOGS_COUNT=${appCheckLogs.size}")
-        appCheckLogs.forEach { log ->
-            println("LOG [${log.tag}] ${log.msg}")
-        }
-        println("APPCHECK_VERIFY_COMPLETED=$completed")
-        println("APPCHECK_VERIFY_TOKEN=$tokenValue")
-        println("APPCHECK_VERIFY_TOKEN_ERROR_CLASS=$tokenErrorClass")
-        println("APPCHECK_VERIFY_TOKEN_ERROR_MESSAGE=$tokenErrorMessage")
-        println("APPCHECK_VERIFY_TASK_ERROR_CLASS=$taskErrorClass")
-        println("APPCHECK_VERIFY_TASK_ERROR_MESSAGE=$taskErrorMessage")
-
-        assertTrue("getToken(false) timed out after 15s", completed)
-        assertNull(
-            "getToken(false) returned AppCheckTokenResult.error: $tokenErrorClass: $tokenErrorMessage",
-            tokenErrorMessage,
-        )
-        assertNotNull(
-            "FirebaseAppCheck.getInstance().getToken(false) failed: $taskErrorClass: $taskErrorMessage",
-            tokenValue,
-        )
+        assertTrue("getToken(false) timed out", latch.count == 0L)
+        assertNull("Unexpected AppCheckTokenResult error: $tokenErrorMessage", tokenErrorMessage)
+        assertNull("Unexpected task error: $taskErrorMessage", taskErrorMessage)
+        assertEquals("mock-offline-appcheck-token", tokenValue)
     }
 
     @Test
     fun `t2 fetchTokenAsync executes FirebaseAppCheck getToken(false) and handles async completion`() {
+        val testDebugToken = "test-debug-token-offline-0002"
+        val intent = Intent().apply {
+            putExtra("FIREBASE_APPCHECK_DEBUG_TOKEN", testDebugToken)
+        }
+        configureAppCheck(appContext, intent)
+        val fakeToken = object : AppCheckToken() {
+            override fun getToken(): String = "mock-offline-appcheck-token-2"
+            override fun getExpireTimeMillis(): Long = System.currentTimeMillis() + 3_600_000L
+        }
+        FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+            AppCheckProviderFactory {
+                AppCheckProvider { Tasks.forResult(fakeToken) }
+            }
+        )
+
         val latch = CountDownLatch(1)
         var captured: AppCheckDebugSnapshot? = null
 
@@ -147,17 +143,17 @@ class AppCheckDebugInspectorTest {
             latch.countDown()
         }
 
-        val deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(15)
+        val deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
         while (latch.count > 0 && System.nanoTime() < deadlineNanos) {
             Shadows.shadowOf(appContext.mainLooper).idle()
-            Thread.sleep(25)
+            Thread.sleep(20)
         }
 
         val result = captured
         assertNotNull("Expected fetchTokenAsync callback to complete", result)
         assertFalse(result!!.isLoading)
         assertTrue(result.firebaseInitialized)
-        assertEquals("172254ff-b851-49ae-a0bc-0b48680d696f", result.sdkStoredDebugSecret)
+        assertEquals(testDebugToken, result.sdkStoredDebugSecret)
     }
 
     @Test

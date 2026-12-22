@@ -44,6 +44,7 @@ import com.example.ui.theme.LocalWesalColors
 import com.example.ui.theme.WallpaperPreset
 import com.example.ui.theme.WesalDimens
 import com.example.ui.theme.WesalMotion
+import com.example.ui.theme.WesalThemeMode
 import com.example.ui.theme.WesalThemeTokens
 import kotlin.math.roundToInt
 
@@ -58,6 +59,8 @@ fun AppearanceSettingsCard(
     onSelectBubbleStyle: (BubbleStylePreset) -> Unit,
     onFontScaleChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
+    themeMode: WesalThemeMode = WesalThemeMode.AUTO,
+    onSelectThemeMode: ((WesalThemeMode) -> Unit)? = null,
 ) {
     val tokens = WesalThemeTokens.colors
     val glass = LocalWesalColors.current
@@ -90,7 +93,7 @@ fun AppearanceSettingsCard(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "${accentPalette.displayName} • ${bubbleStyle.displayName}",
+                        text = "${themeMode.displayName} • ${accentPalette.displayName} • ${bubbleStyle.displayName}",
                         style = MaterialTheme.typography.labelSmall,
                         color = tokens.inkSecondary,
                     )
@@ -98,6 +101,14 @@ fun AppearanceSettingsCard(
                 WesalBrandLogoBadge(
                     modifier = Modifier.size(44.dp),
                 )
+            }
+
+            if (onSelectThemeMode != null) {
+                ThemeModeSegmentedBar(
+                    selectedMode = themeMode,
+                    onSelectMode = onSelectThemeMode,
+                )
+                WesalListDivider(startIndent = 0.dp, endIndent = 0.dp)
             }
 
             // Live Chat Preview

@@ -267,15 +267,39 @@ internal class ChatGroupAdminDelegate(
                 return Result.failure(IllegalStateException("الاشتراك المباشر متاح للقنوات العامة فقط"))
             }
             val safeName = userName.ifBlank { "مشترك" }.take(60)
-            db.collection("chats").document(chat.id).update(
-                mapOf(
-                    "participantIds" to FieldValue.arrayUnion(uid),
-                    "participantNames.$uid" to safeName,
-                    "unreadCounts.$uid" to 0L,
-                    "subscriberCount" to (chat.participantIds.size + 1).coerceAtMost(200).toLong(),
-                    "updatedAt" to FieldValue.serverTimestamp(),
+            val chatRef = db.collection("chats").document(chat.id)
+            db.runTransaction { transaction ->
+                val snap = transaction.get(chatRef)
+                if (!snap.exists()) {
+                    throw IllegalStateException("القناة غير موجودة")
+                }
+                val type = snap.getString("type").orEmpty()
+                val isPublic = snap.getBoolean("publicChannel") == true
+                if (type != "CHANNEL" || !isPublic) {
+                    throw IllegalStateException("الاشتراك المباشر متاح للقنوات العامة فقط")
+                }
+                val liveParticipants = (snap.get("participantIds") as? List<*>)
+                    ?.mapNotNull { it as? String }
+                    .orEmpty()
+                if (uid in liveParticipants) {
+                    return@runTransaction null
+                }
+                if (liveParticipants.size >= 200) {
+                    throw IllegalStateException("وصلت القناة للحد الأقصى للمشتركين")
+                }
+                val nextIds = (liveParticipants + uid).distinct()
+                transaction.update(
+                    chatRef,
+                    mapOf(
+                        "participantIds" to nextIds,
+                        "participantNames.$uid" to safeName,
+                        "unreadCounts.$uid" to 0L,
+                        "subscriberCount" to nextIds.size.toLong(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
                 )
-            ).await()
+                null
+            }.await()
             Result.success(chat.id)
         } catch (e: CancellationException) {
             throw e
@@ -292,54 +316,75 @@ internal class ChatGroupAdminDelegate(
         }
         return try {
             val uid = requireUserId()
-            val inviteSnap = db.collection("invites").document(code).get().await()
-            if (!inviteSnap.exists()) {
+            val safeName = userName.ifBlank { "عضو جديد" }.take(60)
+            val inviteRef = db.collection("invites").document(code)
+            // Peek invite doc first to resolve chatId, then enforce all invariants atomically inside the transaction.
+            val initialInviteSnap = inviteRef.get().await()
+            if (!initialInviteSnap.exists()) {
                 return Result.failure(IllegalArgumentException("لم يتم العثور على رابط الدعوة أو انتهت صلاحيته"))
             }
-            if (inviteSnap.getBoolean("revoked") == true) {
-                return Result.failure(IllegalArgumentException("تم إلغاء رابط الدعوة هذا"))
-            }
-            val expiresAt = inviteSnap.getTimestamp("expiresAt")
-            if (expiresAt != null && expiresAt.toDate().time <= System.currentTimeMillis()) {
-                return Result.failure(IllegalArgumentException("انتهت صلاحية رابط الدعوة"))
-            }
-            val maxUses = inviteSnap.getLong("maxUses")
-            val chatId = inviteSnap.getString("chatId") ?: return Result.failure(IllegalStateException("دعوة غير صالحة"))
-            val chatRef = db.collection("chats").document(chatId)
-            val chatSnap = chatRef.get().await()
-            val chat = chatSnap.toObject(Chat::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                ?: return Result.failure(IllegalStateException("المحادثة غير موجودة"))
-            if (uid in chat.participantIds) return Result.success(chatId)
-            if (chat.inviteCode != code) {
-                return Result.failure(IllegalArgumentException("رمز الدعوة لم يعد سارياً لهذه المحادثة"))
-            }
-            if (maxUses != null && chat.participantIds.size >= maxUses) {
-                return Result.failure(IllegalStateException("بلغ رابط الدعوة الحد الأقصى للاستخدام"))
-            }
-            val safeName = userName.ifBlank { "عضو جديد" }.take(60)
-            val nextSize = (chat.participantIds.size + 1).coerceAtMost(200).toLong()
-            val redemptionRef = chatRef.collection("inviteRedemptions").document(uid)
-            val batch = db.batch()
-            batch.set(
-                redemptionRef,
-                mapOf(
-                    "uid" to uid,
-                    "inviteCode" to code,
-                    "redeemedAt" to FieldValue.serverTimestamp(),
+            val initialChatId = initialInviteSnap.getString("chatId")
+                ?: return Result.failure(IllegalStateException("دعوة غير صالحة"))
+            val chatRef = db.collection("chats").document(initialChatId)
+
+            val joinedChatId = db.runTransaction { transaction ->
+                val inviteSnap = transaction.get(inviteRef)
+                if (!inviteSnap.exists()) {
+                    throw IllegalArgumentException("لم يتم العثور على رابط الدعوة أو انتهت صلاحيته")
+                }
+                if (inviteSnap.getBoolean("revoked") == true) {
+                    throw IllegalArgumentException("تم إلغاء رابط الدعوة هذا")
+                }
+                val expiresAt = inviteSnap.getTimestamp("expiresAt")
+                if (expiresAt != null && expiresAt.toDate().time <= System.currentTimeMillis()) {
+                    throw IllegalArgumentException("انتهت صلاحية رابط الدعوة")
+                }
+                val maxUses = inviteSnap.getLong("maxUses")
+                val chatId = inviteSnap.getString("chatId")
+                    ?: throw IllegalStateException("دعوة غير صالحة")
+                if (chatId != initialChatId) {
+                    throw IllegalStateException("تغيرت بيانات الدعوة")
+                }
+
+                val chatSnap = transaction.get(chatRef)
+                val chat = chatSnap.toObject(Chat::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?: throw IllegalStateException("المحادثة غير موجودة")
+                if (uid in chat.participantIds) {
+                    return@runTransaction chatId
+                }
+                if (chat.inviteCode != code) {
+                    throw IllegalArgumentException("رمز الدعوة لم يعد سارياً لهذه المحادثة")
+                }
+                if (chat.participantIds.size >= 200) {
+                    throw IllegalStateException("وصلت المحادثة للحد الأقصى للأعضاء")
+                }
+                if (maxUses != null && chat.participantIds.size >= maxUses) {
+                    throw IllegalStateException("بلغ رابط الدعوة الحد الأقصى للاستخدام")
+                }
+
+                val nextIds = (chat.participantIds + uid).distinct()
+                val redemptionRef = chatRef.collection("inviteRedemptions").document(uid)
+                transaction.set(
+                    redemptionRef,
+                    mapOf(
+                        "uid" to uid,
+                        "inviteCode" to code,
+                        "redeemedAt" to FieldValue.serverTimestamp(),
+                    )
                 )
-            )
-            batch.update(
-                chatRef,
-                mapOf(
-                    "participantIds" to FieldValue.arrayUnion(uid),
-                    "participantNames.$uid" to safeName,
-                    "unreadCounts.$uid" to 0L,
-                    "subscriberCount" to nextSize,
-                    "updatedAt" to FieldValue.serverTimestamp(),
+                transaction.update(
+                    chatRef,
+                    mapOf(
+                        "participantIds" to nextIds,
+                        "participantNames.$uid" to safeName,
+                        "unreadCounts.$uid" to 0L,
+                        "subscriberCount" to nextIds.size.toLong(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
                 )
-            )
-            batch.commit().await()
-            Result.success(chatId)
+                chatId
+            }.await()
+            Result.success(joinedChatId)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -351,21 +396,39 @@ internal class ChatGroupAdminDelegate(
     suspend fun leaveChatOrChannel(chat: Chat): Result<Unit> {
         return try {
             val uid = requireUserId()
-            if (chat.participantIds.size <= 1) {
-                return Result.failure(IllegalArgumentException("أنت العضو الوحيد في هذه المحادثة"))
-            }
-            val nextIds = chat.participantIds.filterNot { it == uid }
-            val nextAdmins = chat.adminIds.filterNot { it == uid }.ifEmpty { listOf(nextIds.first()) }
-            db.collection("chats").document(chat.id).update(
-                mapOf(
-                    "participantIds" to nextIds,
-                    "participantNames.$uid" to FieldValue.delete(),
-                    "adminIds" to nextAdmins,
-                    "unreadCounts.$uid" to FieldValue.delete(),
-                    "subscriberCount" to nextIds.size.toLong(),
-                    "updatedAt" to FieldValue.serverTimestamp(),
+            val chatRef = db.collection("chats").document(chat.id)
+            db.runTransaction { transaction ->
+                val snap = transaction.get(chatRef)
+                if (!snap.exists()) {
+                    throw IllegalStateException("المحادثة غير موجودة")
+                }
+                val liveParticipants = (snap.get("participantIds") as? List<*>)
+                    ?.mapNotNull { it as? String }
+                    .orEmpty()
+                if (uid !in liveParticipants) {
+                    return@runTransaction null
+                }
+                if (liveParticipants.size <= 1) {
+                    throw IllegalArgumentException("أنت العضو الوحيد في هذه المحادثة")
+                }
+                val liveAdmins = (snap.get("adminIds") as? List<*>)
+                    ?.mapNotNull { it as? String }
+                    .orEmpty()
+                val nextIds = liveParticipants.filterNot { it == uid }
+                val nextAdmins = liveAdmins.filterNot { it == uid }.ifEmpty { listOf(nextIds.first()) }
+                transaction.update(
+                    chatRef,
+                    mapOf(
+                        "participantIds" to nextIds,
+                        "participantNames.$uid" to FieldValue.delete(),
+                        "adminIds" to nextAdmins,
+                        "unreadCounts.$uid" to FieldValue.delete(),
+                        "subscriberCount" to nextIds.size.toLong(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
                 )
-            ).await()
+                null
+            }.await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -378,32 +441,47 @@ internal class ChatGroupAdminDelegate(
     suspend fun regenerateInviteCode(chat: Chat): Result<String> {
         return try {
             val uid = requireUserId()
-            val oldCode = chat.inviteCode?.takeIf { it.isNotBlank() }
             val newCode = "${if (chat.resolvedType() == ChatType.CHANNEL) "CHN" else "GRP"}_${UUID.randomUUID().toString().replace("-", "").take(10).uppercase()}"
-            val oldInviteExists = if (oldCode != null) {
-                runCatching { db.collection("invites").document(oldCode).get().await().exists() }.getOrDefault(false)
-            } else {
-                false
-            }
-            val batch = db.batch()
-            batch.update(
-                db.collection("chats").document(chat.id),
-                mapOf(
-                    "inviteCode" to newCode,
-                    "updatedAt" to FieldValue.serverTimestamp(),
+            val chatRef = db.collection("chats").document(chat.id)
+            val newInviteRef = db.collection("invites").document(newCode)
+            // Pre-read snapshot to determine whether an old invite doc exists so all reads precede writes in the transaction.
+            val currentChatSnap = chatRef.get().await()
+            val oldCode = currentChatSnap.getString("inviteCode")?.takeIf { it.isNotBlank() }
+                ?: chat.inviteCode?.takeIf { it.isNotBlank() }
+            val oldInviteRef = oldCode?.let { db.collection("invites").document(it) }
+
+            db.runTransaction { transaction ->
+                val liveChatSnap = transaction.get(chatRef)
+                if (!liveChatSnap.exists()) {
+                    throw IllegalStateException("المحادثة غير موجودة")
+                }
+                val liveOldCode = liveChatSnap.getString("inviteCode")?.takeIf { it.isNotBlank() }
+                val liveOldRef = when {
+                    liveOldCode == null -> null
+                    liveOldCode == oldCode -> oldInviteRef
+                    else -> db.collection("invites").document(liveOldCode)
+                }
+                val liveOldInviteSnap = liveOldRef?.let { transaction.get(it) }
+
+                val liveTitle = liveChatSnap.getString("title").orEmpty().ifBlank { chat.title }
+                val liveType = liveChatSnap.getString("type").orEmpty().ifBlank { chat.type }
+
+                transaction.update(
+                    chatRef,
+                    mapOf(
+                        "inviteCode" to newCode,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
                 )
-            )
-            if (oldCode != null && oldInviteExists) {
-                batch.update(
-                    db.collection("invites").document(oldCode),
-                    mapOf("revoked" to true)
+                if (liveOldRef != null && liveOldInviteSnap?.exists() == true) {
+                    transaction.update(liveOldRef, mapOf("revoked" to true))
+                }
+                transaction.set(
+                    newInviteRef,
+                    buildInviteIndexPayload(chat.id, liveTitle, liveType, uid)
                 )
-            }
-            batch.set(
-                db.collection("invites").document(newCode),
-                buildInviteIndexPayload(chat.id, chat.title, chat.type, uid)
-            )
-            batch.commit().await()
+                null
+            }.await()
             Result.success(newCode)
         } catch (e: CancellationException) {
             throw e
@@ -568,19 +646,37 @@ internal class ChatGroupAdminDelegate(
     suspend fun toggleMemberAdmin(chat: Chat, memberId: String): Result<Boolean> {
         return try {
             val uid = requireUserId()
-            val isCurrentlyAdmin = memberId in chat.adminIds
-            val nextAdmins = if (isCurrentlyAdmin) {
-                chat.adminIds.filterNot { it == memberId }.ifEmpty { listOf(uid) }
-            } else {
-                (chat.adminIds + memberId).distinct().take(30)
-            }
-            db.collection("chats").document(chat.id).update(
-                mapOf(
-                    "adminIds" to nextAdmins,
-                    "updatedAt" to FieldValue.serverTimestamp(),
+            val chatRef = db.collection("chats").document(chat.id)
+            val becameAdmin = db.runTransaction { transaction ->
+                val snap = transaction.get(chatRef)
+                if (!snap.exists()) {
+                    throw IllegalStateException("المحادثة غير موجودة")
+                }
+                val liveParticipants = (snap.get("participantIds") as? List<*>)
+                    ?.mapNotNull { it as? String }
+                    .orEmpty()
+                if (memberId !in liveParticipants) {
+                    throw IllegalArgumentException("المستخدم ليس عضواً في هذه المحادثة")
+                }
+                val liveAdmins = (snap.get("adminIds") as? List<*>)
+                    ?.mapNotNull { it as? String }
+                    .orEmpty()
+                val isCurrentlyAdmin = memberId in liveAdmins
+                val nextAdmins = if (isCurrentlyAdmin) {
+                    liveAdmins.filterNot { it == memberId }.ifEmpty { listOf(uid) }
+                } else {
+                    (liveAdmins + memberId).distinct().take(30)
+                }
+                transaction.update(
+                    chatRef,
+                    mapOf(
+                        "adminIds" to nextAdmins,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
                 )
-            ).await()
-            Result.success(!isCurrentlyAdmin)
+                !isCurrentlyAdmin
+            }.await()
+            Result.success(becameAdmin)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -596,18 +692,34 @@ internal class ChatGroupAdminDelegate(
         }
         return try {
             requireUserId()
-            val nextIds = (chat.participantIds + peer.uid).distinct().take(200)
-            val nextNames = chat.participantNames.toMutableMap().apply {
-                put(peer.uid, peer.displayName.ifBlank { "مستخدم وصال" }.take(60))
-            }
-            db.collection("chats").document(chat.id).update(
-                mapOf(
-                    "participantIds" to nextIds,
-                    "participantNames" to nextNames,
-                    "subscriberCount" to nextIds.size.toLong(),
-                    "updatedAt" to FieldValue.serverTimestamp(),
+            val safeName = peer.displayName.ifBlank { "مستخدم وصال" }.take(60)
+            val chatRef = db.collection("chats").document(chat.id)
+            db.runTransaction { transaction ->
+                val snap = transaction.get(chatRef)
+                if (!snap.exists()) {
+                    throw IllegalStateException("المحادثة غير موجودة")
+                }
+                val liveParticipants = (snap.get("participantIds") as? List<*>)
+                    ?.mapNotNull { it as? String }
+                    .orEmpty()
+                if (peer.uid in liveParticipants) {
+                    return@runTransaction null
+                }
+                if (liveParticipants.size >= 200) {
+                    throw IllegalArgumentException("وصلت للحد الأقصى للأعضاء")
+                }
+                val nextIds = (liveParticipants + peer.uid).distinct().take(200)
+                transaction.update(
+                    chatRef,
+                    mapOf(
+                        "participantIds" to nextIds,
+                        "participantNames.${peer.uid}" to safeName,
+                        "subscriberCount" to nextIds.size.toLong(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
                 )
-            ).await()
+                null
+            }.await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -624,18 +736,35 @@ internal class ChatGroupAdminDelegate(
             if (memberId == uid) {
                 return Result.failure(IllegalArgumentException("لا يمكن إزالة نفسك هنا"))
             }
-            val nextIds = chat.participantIds.filterNot { it == memberId }
-            val nextNames = chat.participantNames.toMutableMap().apply { remove(memberId) }
-            val nextAdmins = chat.adminIds.filterNot { it == memberId }.ifEmpty { listOf(uid) }
-            db.collection("chats").document(chat.id).update(
-                mapOf(
-                    "participantIds" to nextIds,
-                    "participantNames" to nextNames,
-                    "adminIds" to nextAdmins,
-                    "subscriberCount" to nextIds.size.toLong(),
-                    "updatedAt" to FieldValue.serverTimestamp(),
+            val chatRef = db.collection("chats").document(chat.id)
+            db.runTransaction { transaction ->
+                val snap = transaction.get(chatRef)
+                if (!snap.exists()) {
+                    throw IllegalStateException("المحادثة غير موجودة")
+                }
+                val liveParticipants = (snap.get("participantIds") as? List<*>)
+                    ?.mapNotNull { it as? String }
+                    .orEmpty()
+                if (liveParticipants.size <= 1 || memberId !in liveParticipants) {
+                    return@runTransaction null
+                }
+                val liveAdmins = (snap.get("adminIds") as? List<*>)
+                    ?.mapNotNull { it as? String }
+                    .orEmpty()
+                val nextIds = liveParticipants.filterNot { it == memberId }
+                val nextAdmins = liveAdmins.filterNot { it == memberId }.ifEmpty { listOf(uid) }
+                transaction.update(
+                    chatRef,
+                    mapOf(
+                        "participantIds" to nextIds,
+                        "participantNames.$memberId" to FieldValue.delete(),
+                        "adminIds" to nextAdmins,
+                        "subscriberCount" to nextIds.size.toLong(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
                 )
-            ).await()
+                null
+            }.await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

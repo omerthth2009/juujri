@@ -67,7 +67,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.model.AvatarFramePreset
 import com.example.data.model.CallRecord
-import com.example.data.model.CallStatus
 import com.example.data.model.CallType
 import com.example.data.model.DirectoryUser
 import com.example.data.model.UiState
@@ -322,28 +321,37 @@ fun CallsTabScreen(
                                         isOutgoing -> call.calleeName.ifBlank { "مستخدم وصال" }
                                         else -> call.callerName.ifBlank { "مستخدم وصال" }
                                     }
-                                    CallHistoryCard(
-                                        call = call,
-                                        peerName = peerName,
-                                        peerDir = peerDir,
-                                        isOutgoing = isOutgoing,
-                                        onOpenProfile = {
-                                            if (!call.groupCall && peerId.isNotBlank()) {
-                                                onOpenContactInfo(peerId)
-                                            }
-                                        },
-                                        onJoinOngoing = { onOpenCall(call.id) },
-                                        onAudioCallback = {
-                                            if (peerId.isNotBlank() && !call.groupCall) {
-                                                launchCallWithPermissionCheck(peerId, peerName, CallType.AUDIO)
-                                            }
-                                        },
-                                        onVideoCallback = {
-                                            if (peerId.isNotBlank() && !call.groupCall) {
-                                                launchCallWithPermissionCheck(peerId, peerName, CallType.VIDEO)
-                                            }
-                                        },
-                                    )
+                                    val reducedMotion = com.example.ui.theme.LocalWesalReducedMotion.current
+                                    androidx.compose.foundation.layout.Box(
+                                        modifier = Modifier.animateItem(
+                                            fadeInSpec = com.example.ui.theme.WesalMotion.itemFadeInSpec(reducedMotion),
+                                            placementSpec = com.example.ui.theme.WesalMotion.itemPlacementSpec(reducedMotion),
+                                            fadeOutSpec = com.example.ui.theme.WesalMotion.itemFadeOutSpec(reducedMotion),
+                                        ),
+                                    ) {
+                                        CallHistoryCard(
+                                            call = call,
+                                            peerName = peerName,
+                                            peerDir = peerDir,
+                                            isOutgoing = isOutgoing,
+                                            onOpenProfile = {
+                                                if (!call.groupCall && peerId.isNotBlank()) {
+                                                    onOpenContactInfo(peerId)
+                                                }
+                                            },
+                                            onJoinOngoing = { onOpenCall(call.id) },
+                                            onAudioCallback = {
+                                                if (peerId.isNotBlank() && !call.groupCall) {
+                                                    launchCallWithPermissionCheck(peerId, peerName, CallType.AUDIO)
+                                                }
+                                            },
+                                            onVideoCallback = {
+                                                if (peerId.isNotBlank() && !call.groupCall) {
+                                                    launchCallWithPermissionCheck(peerId, peerName, CallType.VIDEO)
+                                                }
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }

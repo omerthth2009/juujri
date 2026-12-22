@@ -78,15 +78,19 @@ fun isPermissionDeniedFirestoreError(error: Throwable): Boolean {
 }
 
 fun extractRootFirestoreMessage(error: Throwable, fallback: String): String {
-    val firestoreError = generateSequence(error) { it.cause }
-        .filterIsInstance<FirebaseFirestoreException>()
-        .firstOrNull()
-        ?: return error.localizedMessage ?: fallback
-    return when (firestoreError.code) {
-        FirebaseFirestoreException.Code.PERMISSION_DENIED -> "ليس لديك صلاحية للوصول إلى هذه البيانات."
-        FirebaseFirestoreException.Code.UNAVAILABLE -> "تعذر الاتصال بالخادم حالياً، يرجى المحاولة لاحقاً."
-        else -> firestoreError.localizedMessage ?: error.localizedMessage ?: fallback
+    val mapped = com.example.core.error.WesalErrorMapper.map(
+        error = error,
+        fallbackAr = fallback,
+    )
+    if (mapped.category == com.example.core.error.AppErrorCategory.UNKNOWN) {
+        val raw = error.message?.trim().orEmpty()
+        val hasArabic = raw.any { it in '\u0600'..'\u06FF' }
+        val looksTechnical = raw.contains("Exception") || raw.contains("PERMISSION_DENIED") || raw.contains("at ")
+        if (hasArabic && !looksTechnical && raw.length <= 240) {
+            return raw
+        }
     }
+    return mapped.messageAr
 }
 
 fun extractProfileSyncFirestoreMessage(error: Throwable, fallback: String): String {

@@ -33,12 +33,15 @@ object WesalAppContainer {
         val chatRepository: ChatRepository = ChatRepository(db, auth)
         val callRepository: CallRepository = CallRepository(db, auth)
         val statusRepository: StatusRepository = StatusRepository(db, auth)
+        val notificationCoordinator: com.example.data.notifications.WesalNotificationCoordinator =
+            com.example.data.notifications.WesalNotificationCoordinator()
 
         fun clearSessionCaches() {
             authRepository.clearSessionCaches()
             chatRepository.clearSessionCaches()
             callRepository.clearSessionCaches()
             statusRepository.clearSessionCaches()
+            notificationCoordinator.clearSession()
         }
     }
 

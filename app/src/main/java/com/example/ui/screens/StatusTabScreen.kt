@@ -356,10 +356,16 @@ fun StatusTabScreen(
                                     key = { _, g -> "ring_${g.authorId}" },
                                     contentType = { _, _ -> "story_ring" },
                                 ) { idx, group ->
+                                    val reducedMotion = com.example.ui.theme.LocalWesalReducedMotion.current
                                     Column(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.spacedBy(6.dp),
                                         modifier = Modifier
+                                            .animateItem(
+                                                fadeInSpec = com.example.ui.theme.WesalMotion.itemFadeInSpec(reducedMotion),
+                                                placementSpec = com.example.ui.theme.WesalMotion.itemPlacementSpec(reducedMotion),
+                                                fadeOutSpec = com.example.ui.theme.WesalMotion.itemFadeOutSpec(reducedMotion),
+                                            )
                                             .width(76.dp)
                                             .clip(RoundedCornerShape(WesalDimens.RadiusLg))
                                             .clickable {
@@ -516,13 +522,22 @@ fun StatusTabScreen(
                                             key = { _, g -> "card_${g.authorId}" },
                                             contentType = { _, _ -> "story_preview_card" },
                                         ) { idx, group ->
-                                            VisualStoryPreviewCard(
-                                                group = group,
-                                                onClick = {
-                                                    activeViewerPool = orderedOthers
-                                                    activeViewerGroupIndex = idx
-                                                },
-                                            )
+                                            val reducedMotion = com.example.ui.theme.LocalWesalReducedMotion.current
+                                            androidx.compose.foundation.layout.Box(
+                                                modifier = Modifier.animateItem(
+                                                    fadeInSpec = com.example.ui.theme.WesalMotion.itemFadeInSpec(reducedMotion),
+                                                    placementSpec = com.example.ui.theme.WesalMotion.itemPlacementSpec(reducedMotion),
+                                                    fadeOutSpec = com.example.ui.theme.WesalMotion.itemFadeOutSpec(reducedMotion),
+                                                ),
+                                            ) {
+                                                VisualStoryPreviewCard(
+                                                    group = group,
+                                                    onClick = {
+                                                        activeViewerPool = orderedOthers
+                                                        activeViewerGroupIndex = idx
+                                                    },
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -941,10 +956,30 @@ private fun VisualStoryPreviewCard(
     }
 
     val cardInteraction = remember(group.authorId) { MutableInteractionSource() }
-    val borderBrush = if (group.hasUnseen) {
-        Brush.linearGradient(colors = listOf(tokens.accentSolid, tokens.accentInk))
-    } else {
-        Brush.linearGradient(colors = listOf(tokens.borderHairline, tokens.borderHairline))
+    val borderBrush = remember(group.hasUnseen, tokens.accentSolid, tokens.accentInk, tokens.borderHairline) {
+        if (group.hasUnseen) {
+            Brush.linearGradient(colors = listOf(tokens.accentSolid, tokens.accentInk))
+        } else {
+            Brush.linearGradient(colors = listOf(tokens.borderHairline, tokens.borderHairline))
+        }
+    }
+    val textPresetId = if (isTextStatus) latest?.backgroundPreset else null
+    val textBgBrush = remember(textPresetId) {
+        if (textPresetId != null) {
+            Brush.linearGradient(statusPresetGradientColors(StatusBackgroundPreset.fromId(textPresetId)))
+        } else null
+    }
+    val fallbackBrush = remember(tokens.accentSoft, tokens.accentSolid) {
+        Brush.linearGradient(listOf(tokens.accentSoft, tokens.accentSolid))
+    }
+    val scrimBrush = remember {
+        Brush.verticalGradient(
+            listOf(
+                Color.Black.copy(alpha = 0.34f),
+                Color.Transparent,
+                Color.Black.copy(alpha = 0.72f),
+            )
+        )
     }
 
     Surface(
@@ -965,17 +1000,16 @@ private fun VisualStoryPreviewCard(
             ),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            if (isTextStatus) {
-                val gradientColors = statusPresetGradientColors(StatusBackgroundPreset.fromId(latest.backgroundPreset))
+            if (isTextStatus && textBgBrush != null) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Brush.linearGradient(gradientColors))
+                        .background(textBgBrush)
                         .padding(horizontal = 12.dp, vertical = 34.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = latest.caption.orEmpty(),
+                        text = latest?.caption.orEmpty(),
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
@@ -993,17 +1027,20 @@ private fun VisualStoryPreviewCard(
                     modifier = Modifier.fillMaxSize(),
                 )
             } else if (decodedThumb != null) {
-                Image(
-                    bitmap = decodedThumb!!.asImageBitmap(),
-                    contentDescription = group.authorName,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
+                val readyThumb = decodedThumb
+                if (readyThumb != null) {
+                    Image(
+                        bitmap = readyThumb.asImageBitmap(),
+                        contentDescription = group.authorName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             } else {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Brush.linearGradient(listOf(tokens.accentSoft, tokens.accentSolid))),
+                        .background(fallbackBrush),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -1018,15 +1055,7 @@ private fun VisualStoryPreviewCard(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                Color.Black.copy(alpha = 0.34f),
-                                Color.Transparent,
-                                Color.Black.copy(alpha = 0.72f),
-                            )
-                        )
-                    ),
+                    .background(scrimBrush),
             )
 
             Row(

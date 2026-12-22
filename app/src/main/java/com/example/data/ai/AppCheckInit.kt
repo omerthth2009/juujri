@@ -15,7 +15,6 @@ private const val TAG = "AppCheckInit"
 private const val DEBUG_TOKEN_EXTRA = "FIREBASE_APPCHECK_DEBUG_TOKEN"
 private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store."
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
-private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
 private val appCheckLock = Any()
 @Volatile
@@ -30,6 +29,14 @@ internal fun resetAppCheckForTest() {
     }
 }
 
+/**
+ * Idempotent App Check bootstrap for Application, WorkManager workers, FCM services, and
+ * BroadcastReceivers that can run before [com.example.MainActivity] is created.
+ */
+fun ensureAppCheckConfigured(context: Context) {
+    configureAppCheck(context, null)
+}
+
 fun configureAppCheck(context: Context, intent: Intent?) {
     if (appCheckConfigured && intent?.hasExtra(DEBUG_TOKEN_EXTRA) != true) return
     synchronized(appCheckLock) {
@@ -40,7 +47,6 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 FirebaseApp.initializeApp(appContext)
             }
             if (FirebaseApp.getApps(appContext).isEmpty()) {
-                appCheckConfigured = true
                 Log.i(TAG, "Skipping Firebase App Check setup because FirebaseApp is not configured.")
                 return
             }
@@ -57,12 +63,12 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                         "$DEBUG_STORE_PREFIX$persistenceKey",
                         Context.MODE_PRIVATE
                     )
-                    // apply() updates the in-memory SharedPreferences map synchronously before returning
-                    // while flushing to disk asynchronously so MainActivity.onCreate() stays non-blocking.
+                    // commit() guarantees the debug secret is persisted on disk synchronously before
+                    // DebugAppCheckProviderFactory reads it, avoiding startup HTTP 403 races.
                     if (prefs.getString(DEBUG_SECRET_KEY, null) != debugToken) {
                         prefs.edit()
                             .putString(DEBUG_SECRET_KEY, debugToken)
-                            .apply()
+                            .commit()
                     }
                     Log.d(TAG, "App Check debug secret configured successfully.")
                 } else {
@@ -78,25 +84,24 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                     appCheckConfigured = true
                     Log.d(TAG, "PlayIntegrityAppCheckProviderFactory installed.")
                 } else {
-                    val resId = appContext.resources.getIdentifier(RECAPTCHA_SITE_KEY_RES, "string", appContext.packageName)
-                    if (resId != 0) {
-                        val siteKey = appContext.getString(resId)
-                        if (siteKey.isNotBlank()) {
-                            FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                                RecaptchaAppCheckProviderFactory.getInstance(siteKey)
-                            )
-                            appCheckConfigured = true
-                            Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
-                        } else {
-                            Log.e(TAG, "Release App Check provider could not be installed and recaptcha_site_key is blank.")
-                            WesalCrashlytics.logWarning(
-                                domain = ErrorDomain.SYSTEM,
-                                stage = "app_check_init",
-                                message = "Release App Check provider unavailable in release build",
-                            )
-                        }
+                    val resId = appContext.resources.getIdentifier(
+                        "recaptcha_site_key",
+                        "string",
+                        appContext.packageName,
+                    )
+                    val siteKey = if (resId != 0) {
+                        runCatching { appContext.getString(resId).trim() }.getOrDefault("")
                     } else {
-                        Log.e(TAG, "Release App Check provider could not be installed.")
+                        ""
+                    }
+                    if (siteKey.isNotBlank()) {
+                        FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+                            RecaptchaAppCheckProviderFactory.getInstance(siteKey)
+                        )
+                        appCheckConfigured = true
+                        Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
+                    } else {
+                        Log.e(TAG, "Release App Check provider could not be installed and recaptcha_site_key is blank.")
                         WesalCrashlytics.logWarning(
                             domain = ErrorDomain.SYSTEM,
                             stage = "app_check_init",

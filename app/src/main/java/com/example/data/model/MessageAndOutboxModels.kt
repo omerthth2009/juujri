@@ -25,6 +25,82 @@ enum class MessageType {
     }
 }
 
+/**
+ * Explicit monotonic messaging delivery lifecycle covering local authoring through read receipts.
+ * Older remote snapshots must never regress a message from a higher-ranked state.
+ */
+enum class MessageDeliveryState(val rank: Int, val labelAr: String, val legacyCode: String) {
+    DRAFT(rank = 0, labelAr = "مسودة", legacyCode = "DRAFT"),
+    QUEUED(rank = 1, labelAr = "في انتظار الشبكة", legacyCode = "PENDING"),
+    SENDING(rank = 2, labelAr = "جارٍ الإرسال…", legacyCode = "PENDING"),
+    FAILED(rank = 2, labelAr = "تعذر الإرسال", legacyCode = "FAILED"),
+    SENT_TO_SERVER(rank = 3, labelAr = "تم الإرسال", legacyCode = "SENT"),
+    DELIVERED_TO_RECIPIENT(rank = 4, labelAr = "تم التسليم", legacyCode = "DELIVERED"),
+    READ(rank = 5, labelAr = "تمت القراءة", legacyCode = "READ");
+
+    fun canTransitionTo(next: MessageDeliveryState): Boolean {
+        if (this == next) return true
+        // Retry flow: FAILED can move back into QUEUED or SENDING.
+        if (this == FAILED && (next == QUEUED || next == SENDING)) return true
+        // Server failure can occur before server acknowledgment.
+        if ((this == DRAFT || this == QUEUED || this == SENDING) && next == FAILED) return true
+        // Normal forward monotonic progression.
+        return next.rank > this.rank && next != FAILED
+    }
+
+    companion object {
+        fun fromLegacy(raw: String?, pendingSync: Boolean = false, failed: Boolean = false): MessageDeliveryState {
+            if (failed || raw.equals("FAILED", ignoreCase = true)) return FAILED
+            return when (raw?.trim()?.uppercase()) {
+                "DRAFT" -> DRAFT
+                "QUEUED" -> QUEUED
+                "SENDING", "PENDING" -> if (pendingSync) SENDING else QUEUED
+                "SENT", "SENT_TO_SERVER" -> if (pendingSync) SENDING else SENT_TO_SERVER
+                "DELIVERED", "DELIVERED_TO_RECIPIENT" -> DELIVERED_TO_RECIPIENT
+                "READ" -> READ
+                else -> if (pendingSync) SENDING else SENT_TO_SERVER
+            }
+        }
+
+        /**
+         * Resolves conflicts between a locally observed state and an arriving remote snapshot
+         * without letting a stale remote snapshot downgrade an already acknowledged state.
+         */
+        fun mergeMonotonic(local: MessageDeliveryState, remote: MessageDeliveryState): MessageDeliveryState {
+            if (remote.rank >= SENT_TO_SERVER.rank && local == FAILED) return remote
+            if (local.rank >= SENT_TO_SERVER.rank && remote.rank < local.rank) return local
+            if (local.rank > remote.rank && remote != FAILED) return local
+            return remote
+        }
+    }
+}
+
+enum class MediaTransferState {
+    QUEUED,
+    UPLOADING,
+    COMMITTING,
+    COMPLETED,
+    FAILED,
+    CANCELLED,
+}
+
+@Immutable
+data class MediaTransferTask(
+    val id: String,
+    val ownerUid: String,
+    val destination: String,
+    val localUriOrPath: String,
+    val remoteStoragePath: String? = null,
+    val progress: Float = 0f,
+    val state: MediaTransferState = MediaTransferState.QUEUED,
+    val retryCount: Int = 0,
+    val updatedAtMillis: Long = 0L,
+    val errorMessage: String? = null,
+) {
+    fun isOwnedBy(uid: String?): Boolean = !uid.isNullOrBlank() && ownerUid == uid
+    fun isTerminal(): Boolean = state == MediaTransferState.COMPLETED || state == MediaTransferState.CANCELLED
+}
+
 @Immutable
 @Keep
 @IgnoreExtraProperties
@@ -140,6 +216,13 @@ data class Message(
         if (peers.isNotEmpty() && peers.any { it in deliveredTo }) return "DELIVERED"
         return deliveryStatus?.takeIf { it.isNotBlank() } ?: "SENT"
     }
+
+    fun resolvedDeliveryState(currentUserId: String): MessageDeliveryState =
+        MessageDeliveryState.fromLegacy(
+            raw = resolvedDeliveryStatus(currentUserId),
+            pendingSync = pendingSync,
+            failed = !sendFailedError.isNullOrBlank() || deliveryStatus == "FAILED",
+        )
 }
 
 @Immutable

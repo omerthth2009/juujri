@@ -1,5 +1,8 @@
 package com.example.ui.theme
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -9,9 +12,36 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+
+/**
+ * Aurora Glass design system tokens, color schemes, typography, and motion presets.
+ *
+ * Package `com.example.ui.theme` centralizes light/obsidian dark palettes, wallpaper tints,
+ * accent palettes, and density-aware dimensions consumed by all Compose screens.
+ */
+enum class WesalThemeMode(
+    val displayName: String,
+    val subtitle: String,
+) {
+    AUTO("تلقائي", "يتبع النظام"),
+    LIGHT("نهاري", "سماوي زجاجي ناصع"),
+    DARK("ليلي", "أوبسيديان ليلي مريح");
+
+    fun resolveDark(systemInDark: Boolean): Boolean = when (this) {
+        AUTO -> systemInDark
+        LIGHT -> false
+        DARK -> true
+    }
+
+    companion object {
+        fun fromRaw(raw: String?): WesalThemeMode =
+            entries.firstOrNull { it.name == raw } ?: AUTO
+    }
+}
 
 enum class WallpaperPreset(
     val displayName: String,
@@ -19,36 +49,48 @@ enum class WallpaperPreset(
     val secondaryTint: Color,
     val patternAlpha: Float,
     val isDarkWallpaper: Boolean = false,
+    val darkPrimaryTint: Color = primaryTint,
+    val darkSecondaryTint: Color = secondaryTint,
 ) {
     FROST_CLOUD_MIST(
         displayName = "أبيض زجاجي سماوي",
-        primaryTint = Color(0xFFF3F6FB),
-        secondaryTint = Color(0xFFE5EEF9),
-        patternAlpha = 0.045f,
+        primaryTint = Color(0xFFE3ECFA),
+        secondaryTint = Color(0xFFC9DDF8),
+        patternAlpha = 0.08f,
+        darkPrimaryTint = Color(0xFF0C1424),
+        darkSecondaryTint = Color(0xFF13223D),
     ),
     GLACIER_SKY(
         displayName = "رمادي ثلجي ناعم",
-        primaryTint = Color(0xFFF0F4F9),
-        secondaryTint = Color(0xFFE6EDF6),
-        patternAlpha = 0.05f,
+        primaryTint = Color(0xFFE1E8F2),
+        secondaryTint = Color(0xFFC7D5E8),
+        patternAlpha = 0.085f,
+        darkPrimaryTint = Color(0xFF0E1520),
+        darkSecondaryTint = Color(0xFF172233),
     ),
     PEARL_MINIMAL(
         displayName = "أبيض لؤلؤي نقي",
-        primaryTint = Color(0xFFF7F9FC),
-        secondaryTint = Color(0xFFEDF2F8),
-        patternAlpha = 0.04f,
+        primaryTint = Color(0xFFEEF2F8),
+        secondaryTint = Color(0xFFDCE5F2),
+        patternAlpha = 0.07f,
+        darkPrimaryTint = Color(0xFF101520),
+        darkSecondaryTint = Color(0xFF1A2233),
     ),
     AURORA_LAVENDER(
         displayName = "ضباب أزرق هادئ",
-        primaryTint = Color(0xFFF1F5FB),
-        secondaryTint = Color(0xFFE7EFFA),
-        patternAlpha = 0.05f,
+        primaryTint = Color(0xFFE4EAFA),
+        secondaryTint = Color(0xFFC8D5F8),
+        patternAlpha = 0.085f,
+        darkPrimaryTint = Color(0xFF111428),
+        darkSecondaryTint = Color(0xFF1C2345),
     ),
     VIOLET_BLOOM(
         displayName = "سحابة رمادية",
-        primaryTint = Color(0xFFF3F5F8),
-        secondaryTint = Color(0xFFE9EDF3),
-        patternAlpha = 0.045f,
+        primaryTint = Color(0xFFE7E8F2),
+        secondaryTint = Color(0xFFD0D3E7),
+        patternAlpha = 0.08f,
+        darkPrimaryTint = Color(0xFF141522),
+        darkSecondaryTint = Color(0xFF202236),
     ),
     OBSIDIAN_EMERALD(
         displayName = "أزرق ليلي عميق",
@@ -107,9 +149,9 @@ enum class AppAccentPalette(
         tertiary = Color(0xFF60A5FA),
         sentBubbleStart = Color(0xFF2B6CE6),
         sentBubbleEnd = Color(0xFF528DF4),
-        orbViolet = Color(0xFFD9E8FC),
-        orbBlue = Color(0xFFE3E9F2),
-        orbIndigo = Color(0xFFDFECFD),
+        orbViolet = Color(0xFFBAD5FC),
+        orbBlue = Color(0xFFCBDCF5),
+        orbIndigo = Color(0xFFC2DCFE),
     ),
     SAPPHIRE_SKY(
         displayName = "سماوي ثلجي",
@@ -123,9 +165,9 @@ enum class AppAccentPalette(
         tertiary = Color(0xFF38BDF8),
         sentBubbleStart = Color(0xFF0284C7),
         sentBubbleEnd = Color(0xFF38BDF8),
-        orbViolet = Color(0xFFE0F2FE),
-        orbBlue = Color(0xFFE8EEF5),
-        orbIndigo = Color(0xFFE6F4FE),
+        orbViolet = Color(0xFFB0E2FD),
+        orbBlue = Color(0xFFC7E2F7),
+        orbIndigo = Color(0xFFBCE7FE),
     ),
     AMETHYST_BLOOM(
         displayName = "رمادي أردوازي أزرق",
@@ -139,9 +181,9 @@ enum class AppAccentPalette(
         tertiary = Color(0xFF5B7AA6),
         sentBubbleStart = Color(0xFF3E5678),
         sentBubbleEnd = Color(0xFF537099),
-        orbViolet = Color(0xFFE6ECF4),
-        orbBlue = Color(0xFFECEFF4),
-        orbIndigo = Color(0xFFEBF0F7),
+        orbViolet = Color(0xFFC4D3EA),
+        orbBlue = Color(0xFFD0DBEC),
+        orbIndigo = Color(0xFFCAD8EE),
     ),
     EMERALD_PEARL(
         displayName = "أبيض لؤلؤي نيلي",
@@ -155,9 +197,9 @@ enum class AppAccentPalette(
         tertiary = Color(0xFF6366F1),
         sentBubbleStart = Color(0xFF4F46E5),
         sentBubbleEnd = Color(0xFF6D67F2),
-        orbViolet = Color(0xFFE7E8FC),
-        orbBlue = Color(0xFFECEFF6),
-        orbIndigo = Color(0xFFEBEFFE),
+        orbViolet = Color(0xFFC5C8FB),
+        orbBlue = Color(0xFFD2D8F9),
+        orbIndigo = Color(0xFFCDD4FD),
     ),
     SUNSET_CORAL(
         displayName = "رمادي ومرجاني دافئ",
@@ -171,9 +213,9 @@ enum class AppAccentPalette(
         tertiary = Color(0xFFC8624D),
         sentBubbleStart = Color(0xFFAD4E3B),
         sentBubbleEnd = Color(0xFFC46450),
-        orbViolet = Color(0xFFF6ECEA),
-        orbBlue = Color(0xFFF1EFF2),
-        orbIndigo = Color(0xFFF4F1F0),
+        orbViolet = Color(0xFFF2CBC2),
+        orbBlue = Color(0xFFE7DBE8),
+        orbIndigo = Color(0xFFEDD8D4),
     ),
     SOFT_DARK_GLASS(
         displayName = "أزرق ليلي زجاجي",
@@ -399,38 +441,256 @@ private val WesalShapes = Shapes(
     extraLarge = RoundedCornerShape(WesalDimens.RadiusXl),
 )
 
+@Immutable
+private data class ResolvedAccentSpec(
+    val primary: Color,
+    val primaryInk: Color,
+    val primaryContainer: Color,
+    val onPrimaryContainer: Color,
+    val secondary: Color,
+    val secondaryContainer: Color,
+    val onSecondaryContainer: Color,
+    val tertiary: Color,
+    val sentBubbleStart: Color,
+    val sentBubbleEnd: Color,
+    val orbViolet: Color,
+    val orbBlue: Color,
+    val orbIndigo: Color,
+)
+
+private fun resolveAccentSpec(palette: AppAccentPalette, isDark: Boolean): ResolvedAccentSpec {
+    if (palette.isDark == isDark) {
+        return ResolvedAccentSpec(
+            primary = palette.primary,
+            primaryInk = palette.primaryInk,
+            primaryContainer = palette.primaryContainer,
+            onPrimaryContainer = palette.onPrimaryContainer,
+            secondary = palette.secondary,
+            secondaryContainer = palette.secondaryContainer,
+            onSecondaryContainer = palette.onSecondaryContainer,
+            tertiary = palette.tertiary,
+            sentBubbleStart = palette.sentBubbleStart,
+            sentBubbleEnd = palette.sentBubbleEnd,
+            orbViolet = palette.orbViolet,
+            orbBlue = palette.orbBlue,
+            orbIndigo = palette.orbIndigo,
+        )
+    }
+
+    return if (isDark) {
+        when (palette) {
+            AppAccentPalette.FROST_AZURE -> ResolvedAccentSpec(
+                primary = EmeraldJadeSolid,
+                primaryInk = EmeraldJadeInk,
+                primaryContainer = EmeraldJadeSoft,
+                onPrimaryContainer = EmeraldJadeOnSoft,
+                secondary = ObsidianInkSecondary,
+                secondaryContainer = Color(0xFF1E2940),
+                onSecondaryContainer = ObsidianInkPrimary,
+                tertiary = EmeraldJadeBright,
+                sentBubbleStart = Color(0xFF2457BD),
+                sentBubbleEnd = Color(0xFF1B418F),
+                orbViolet = Color(0xFF142544),
+                orbBlue = Color(0xFF111D34),
+                orbIndigo = Color(0xFF192B4E),
+            )
+            AppAccentPalette.SAPPHIRE_SKY -> ResolvedAccentSpec(
+                primary = Color(0xFF0EA5E9),
+                primaryInk = Color(0xFF38BDF8),
+                primaryContainer = Color(0xFF122C3E),
+                onPrimaryContainer = Color(0xFFBAE6FD),
+                secondary = ObsidianInkSecondary,
+                secondaryContainer = Color(0xFF1B2738),
+                onSecondaryContainer = ObsidianInkPrimary,
+                tertiary = Color(0xFF38BDF8),
+                sentBubbleStart = Color(0xFF0C5F8C),
+                sentBubbleEnd = Color(0xFF08486B),
+                orbViolet = Color(0xFF0F263B),
+                orbBlue = Color(0xFF0F1D2E),
+                orbIndigo = Color(0xFF142B42),
+            )
+            AppAccentPalette.AMETHYST_BLOOM -> ResolvedAccentSpec(
+                primary = Color(0xFF5D7BA8),
+                primaryInk = Color(0xFF8AA8D6),
+                primaryContainer = Color(0xFF1E293D),
+                onPrimaryContainer = Color(0xFFDCE7F7),
+                secondary = ObsidianInkSecondary,
+                secondaryContainer = Color(0xFF1B2435),
+                onSecondaryContainer = ObsidianInkPrimary,
+                tertiary = Color(0xFF7C9AC7),
+                sentBubbleStart = Color(0xFF364E72),
+                sentBubbleEnd = Color(0xFF293B57),
+                orbViolet = Color(0xFF172238),
+                orbBlue = Color(0xFF131B2B),
+                orbIndigo = Color(0xFF1B2740),
+            )
+            AppAccentPalette.EMERALD_PEARL -> ResolvedAccentSpec(
+                primary = Color(0xFF6761F2),
+                primaryInk = Color(0xFF9B96FF),
+                primaryContainer = Color(0xFF22214A),
+                onPrimaryContainer = Color(0xFFE0E0FF),
+                secondary = ObsidianInkSecondary,
+                secondaryContainer = Color(0xFF1E223B),
+                onSecondaryContainer = ObsidianInkPrimary,
+                tertiary = Color(0xFF818CF8),
+                sentBubbleStart = Color(0xFF4740C9),
+                sentBubbleEnd = Color(0xFF3630A3),
+                orbViolet = Color(0xFF1B1C42),
+                orbBlue = Color(0xFF141833),
+                orbIndigo = Color(0xFF212250),
+            )
+            AppAccentPalette.SUNSET_CORAL -> ResolvedAccentSpec(
+                primary = Color(0xFFD66853),
+                primaryInk = Color(0xFFF29683),
+                primaryContainer = Color(0xFF361E1B),
+                onPrimaryContainer = Color(0xFFFFDAD3),
+                secondary = ObsidianInkSecondary,
+                secondaryContainer = Color(0xFF261F24),
+                onSecondaryContainer = ObsidianInkPrimary,
+                tertiary = Color(0xFFE68470),
+                sentBubbleStart = Color(0xFF943D2D),
+                sentBubbleEnd = Color(0xFF752F22),
+                orbViolet = Color(0xFF2B191E),
+                orbBlue = Color(0xFF1B1829),
+                orbIndigo = Color(0xFF241B26),
+            )
+            AppAccentPalette.SOFT_DARK_GLASS,
+            AppAccentPalette.MIDNIGHT_SAPPHIRE,
+            AppAccentPalette.ABYSSAL_GOLD -> resolveAccentSpec(AppAccentPalette.FROST_AZURE, isDark = true)
+        }
+    } else {
+        when (palette) {
+            AppAccentPalette.SOFT_DARK_GLASS -> resolveAccentSpec(AppAccentPalette.FROST_AZURE, isDark = false)
+            AppAccentPalette.MIDNIGHT_SAPPHIRE -> resolveAccentSpec(AppAccentPalette.SAPPHIRE_SKY, isDark = false)
+            AppAccentPalette.ABYSSAL_GOLD -> ResolvedAccentSpec(
+                primary = Color(0xFFB4690E),
+                primaryInk = Color(0xFF925209),
+                primaryContainer = Color(0xFFFEF3C7),
+                onPrimaryContainer = Color(0xFF5A3306),
+                secondary = AlabasterInkSecondary,
+                secondaryContainer = Color(0xFFF3EFE8),
+                onSecondaryContainer = AlabasterInkPrimary,
+                tertiary = Color(0xFFD97706),
+                sentBubbleStart = Color(0xFFB4690E),
+                sentBubbleEnd = Color(0xFFD97706),
+                orbViolet = Color(0xFFF8DFB5),
+                orbBlue = Color(0xFFE8E3DA),
+                orbIndigo = Color(0xFFF3E2C5),
+            )
+            else -> resolveAccentSpec(palette, isDark = false)
+        }
+    }
+}
+
 @Composable
 fun WesalTheme(
     wallpaperPreset: WallpaperPreset = WallpaperPreset.FROST_CLOUD_MIST,
     accentPalette: AppAccentPalette = AppAccentPalette.FROST_AZURE,
     bubbleStyle: BubbleStylePreset = BubbleStylePreset.GLASS_PILL,
     fontScale: Float = 1f,
+    themeMode: WesalThemeMode? = null,
     content: @Composable () -> Unit,
 ) {
     val cleanScale = fontScale.coerceIn(0.85f, 1.3f)
+    val systemInDark = isSystemInDarkTheme()
+    val effectiveIsDark = themeMode?.resolveDark(systemInDark) ?: accentPalette.isDark
+    val resolvedAccent = remember(accentPalette, effectiveIsDark) {
+        resolveAccentSpec(accentPalette, effectiveIsDark)
+    }
 
-    val tokens = remember(accentPalette) {
-        if (accentPalette.isDark) {
+    val reducedMotion = rememberWesalReducedMotion()
+    val themeAnimSpec = remember(reducedMotion) {
+        if (reducedMotion) androidx.compose.animation.core.snap<Color>() else tween<Color>(durationMillis = 280)
+    }
+    val animCanvasVoid by animateColorAsState(
+        targetValue = if (effectiveIsDark) ObsidianCanvasVoid else AlabasterCanvasBase,
+        animationSpec = themeAnimSpec,
+        label = "wesalCanvasVoid",
+    )
+    val animCanvasBase by animateColorAsState(
+        targetValue = if (effectiveIsDark) ObsidianCanvasBase else AlabasterCanvasBase,
+        animationSpec = themeAnimSpec,
+        label = "wesalCanvasBase",
+    )
+    val animSurfaceBase by animateColorAsState(
+        targetValue = if (effectiveIsDark) ObsidianSurfaceBase else AlabasterSurfaceBase,
+        animationSpec = themeAnimSpec,
+        label = "wesalSurfaceBase",
+    )
+    val animSurfaceGrouped by animateColorAsState(
+        targetValue = if (effectiveIsDark) ObsidianSurfaceGrouped else AlabasterSurfaceGrouped,
+        animationSpec = themeAnimSpec,
+        label = "wesalSurfaceGrouped",
+    )
+    val animSurfaceElevated by animateColorAsState(
+        targetValue = if (effectiveIsDark) ObsidianSurfaceElevated else AlabasterSurfaceElevated,
+        animationSpec = themeAnimSpec,
+        label = "wesalSurfaceElevated",
+    )
+    val animSurfaceInput by animateColorAsState(
+        targetValue = if (effectiveIsDark) ObsidianSurfaceInput else AlabasterSurfaceInput,
+        animationSpec = themeAnimSpec,
+        label = "wesalSurfaceInput",
+    )
+    val animInkPrimary by animateColorAsState(
+        targetValue = if (effectiveIsDark) ObsidianInkPrimary else AlabasterInkPrimary,
+        animationSpec = themeAnimSpec,
+        label = "wesalInkPrimary",
+    )
+    val animInkSecondary by animateColorAsState(
+        targetValue = if (effectiveIsDark) ObsidianInkSecondary else AlabasterInkSecondary,
+        animationSpec = themeAnimSpec,
+        label = "wesalInkSecondary",
+    )
+    val animOrbViolet by animateColorAsState(
+        targetValue = resolvedAccent.orbViolet,
+        animationSpec = themeAnimSpec,
+        label = "wesalOrbViolet",
+    )
+    val animOrbBlue by animateColorAsState(
+        targetValue = resolvedAccent.orbBlue,
+        animationSpec = themeAnimSpec,
+        label = "wesalOrbBlue",
+    )
+    val animOrbIndigo by animateColorAsState(
+        targetValue = resolvedAccent.orbIndigo,
+        animationSpec = themeAnimSpec,
+        label = "wesalOrbIndigo",
+    )
+
+    val tokens = remember(
+        effectiveIsDark,
+        resolvedAccent,
+        animCanvasVoid,
+        animCanvasBase,
+        animSurfaceBase,
+        animSurfaceGrouped,
+        animSurfaceElevated,
+        animSurfaceInput,
+        animInkPrimary,
+        animInkSecondary,
+    ) {
+        if (effectiveIsDark) {
             WesalTokens(
-                canvasVoid = ObsidianCanvasVoid,
-                canvasBase = ObsidianCanvasBase,
-                surfaceBase = ObsidianSurfaceBase,
-                surfaceGrouped = ObsidianSurfaceGrouped,
-                surfaceElevated = ObsidianSurfaceElevated,
+                canvasVoid = animCanvasVoid,
+                canvasBase = animCanvasBase,
+                surfaceBase = animSurfaceBase,
+                surfaceGrouped = animSurfaceGrouped,
+                surfaceElevated = animSurfaceElevated,
                 surfaceOverlay = ObsidianSurfaceOverlay,
-                surfaceInput = ObsidianSurfaceInput,
-                inkPrimary = ObsidianInkPrimary,
-                inkSecondary = ObsidianInkSecondary,
+                surfaceInput = animSurfaceInput,
+                inkPrimary = animInkPrimary,
+                inkSecondary = animInkSecondary,
                 inkMuted = ObsidianInkMuted,
                 inkDisabled = ObsidianInkDisabled,
-                accentSolid = accentPalette.primary,
-                accentInk = accentPalette.primaryInk,
-                accentSoft = accentPalette.primaryContainer,
+                accentSolid = resolvedAccent.primary,
+                accentInk = resolvedAccent.primaryInk,
+                accentSoft = resolvedAccent.primaryContainer,
                 onAccentSolid = Color.White,
-                onAccentSoft = accentPalette.onPrimaryContainer,
+                onAccentSoft = resolvedAccent.onPrimaryContainer,
                 borderHairline = ObsidianBorderHairline,
                 borderSubtle = ObsidianBorderSubtle,
-                rimHighlight = Color.White.copy(alpha = 0.06f),
+                rimHighlight = Color.White.copy(alpha = 0.08f),
                 statusSuccess = SemanticSuccess,
                 statusWarning = SemanticWarning,
                 statusError = SemanticError,
@@ -441,22 +701,22 @@ fun WesalTheme(
             )
         } else {
             WesalTokens(
-                canvasVoid = AlabasterCanvasBase,
-                canvasBase = AlabasterCanvasBase,
-                surfaceBase = AlabasterSurfaceBase,
-                surfaceGrouped = AlabasterSurfaceGrouped,
-                surfaceElevated = AlabasterSurfaceElevated,
+                canvasVoid = animCanvasVoid,
+                canvasBase = animCanvasBase,
+                surfaceBase = animSurfaceBase,
+                surfaceGrouped = animSurfaceGrouped,
+                surfaceElevated = animSurfaceElevated,
                 surfaceOverlay = Color(0xFFE7ECF3),
-                surfaceInput = AlabasterSurfaceInput,
-                inkPrimary = AlabasterInkPrimary,
-                inkSecondary = AlabasterInkSecondary,
+                surfaceInput = animSurfaceInput,
+                inkPrimary = animInkPrimary,
+                inkSecondary = animInkSecondary,
                 inkMuted = AlabasterInkMuted,
                 inkDisabled = AlabasterInkDisabled,
-                accentSolid = accentPalette.primary,
-                accentInk = accentPalette.primaryInk,
-                accentSoft = accentPalette.primaryContainer,
+                accentSolid = resolvedAccent.primary,
+                accentInk = resolvedAccent.primaryInk,
+                accentSoft = resolvedAccent.primaryContainer,
                 onAccentSolid = Color.White,
-                onAccentSoft = accentPalette.onPrimaryContainer,
+                onAccentSoft = resolvedAccent.onPrimaryContainer,
                 borderHairline = AlabasterBorderHairline,
                 borderSubtle = AlabasterBorderSubtle,
                 rimHighlight = Color.White.copy(alpha = 0.72f),
@@ -471,7 +731,17 @@ fun WesalTheme(
         }
     }
 
-    val glassColors = remember(wallpaperPreset, accentPalette, bubbleStyle, cleanScale, tokens) {
+    val glassColors = remember(
+        wallpaperPreset,
+        accentPalette,
+        bubbleStyle,
+        cleanScale,
+        tokens,
+        resolvedAccent,
+        animOrbViolet,
+        animOrbBlue,
+        animOrbIndigo,
+    ) {
         WesalGlassColors(
             canvasBase = tokens.canvasBase,
             canvasSecondary = tokens.surfaceBase,
@@ -479,24 +749,24 @@ fun WesalTheme(
             glassMedium = tokens.surfaceElevated,
             glassLow = tokens.surfaceInput,
             surfaceTierInner = tokens.surfaceInput,
-            glassTintViolet = accentPalette.primary.copy(alpha = if (tokens.isDark) 0.12f else 0.08f),
+            glassTintViolet = resolvedAccent.primary.copy(alpha = if (tokens.isDark) 0.14f else 0.08f),
             glassBorderHighlight = tokens.borderHairline,
             glassBorderBottom = tokens.borderSubtle,
             glassBorderSubtle = tokens.borderHairline,
             emeraldGlow = tokens.accentInk,
             glassShadow = tokens.shadowAmbient,
-            orbViolet = accentPalette.orbViolet,
-            orbBlue = accentPalette.orbBlue,
-            orbIndigo = accentPalette.orbIndigo,
-            sentBubbleStart = accentPalette.sentBubbleStart,
-            sentBubbleEnd = accentPalette.sentBubbleEnd,
+            orbViolet = animOrbViolet,
+            orbBlue = animOrbBlue,
+            orbIndigo = animOrbIndigo,
+            sentBubbleStart = resolvedAccent.sentBubbleStart,
+            sentBubbleEnd = resolvedAccent.sentBubbleEnd,
             sentBubbleText = SentBubbleContent,
             sentBubbleSubtext = SentBubbleSubtext,
-            receivedBubble = if (tokens.isDark) Color(0xFF182236) else Color(0xFFFCFDFF),
+            receivedBubble = if (tokens.isDark) Color(0xFF192438) else Color(0xFFFCFDFF),
             receivedBubbleBorder = tokens.borderHairline,
             readCheckSky = if (tokens.isDark) ReadCheckTint else Color(0xFFBAE6FD),
             onlinePulse = SemanticSuccess,
-            unreadBadge = accentPalette.primary,
+            unreadBadge = resolvedAccent.primary,
             missedCallRed = SemanticError,
             statusSeenMuted = tokens.inkMuted,
             reactionChipBg = if (tokens.isDark) tokens.surfaceElevated else tokens.surfaceInput,
@@ -508,18 +778,18 @@ fun WesalTheme(
         )
     }
 
-    val colorScheme = remember(accentPalette, tokens) {
-        if (accentPalette.isDark) {
+    val colorScheme = remember(resolvedAccent, tokens) {
+        if (tokens.isDark) {
             darkColorScheme(
-                primary = accentPalette.primary,
+                primary = resolvedAccent.primary,
                 onPrimary = Color.White,
-                primaryContainer = accentPalette.primaryContainer,
-                onPrimaryContainer = accentPalette.onPrimaryContainer,
-                secondary = accentPalette.secondary,
+                primaryContainer = resolvedAccent.primaryContainer,
+                onPrimaryContainer = resolvedAccent.onPrimaryContainer,
+                secondary = resolvedAccent.secondary,
                 onSecondary = ObsidianCanvasVoid,
-                secondaryContainer = accentPalette.secondaryContainer,
-                onSecondaryContainer = accentPalette.onSecondaryContainer,
-                tertiary = accentPalette.tertiary,
+                secondaryContainer = resolvedAccent.secondaryContainer,
+                onSecondaryContainer = resolvedAccent.onSecondaryContainer,
+                tertiary = resolvedAccent.tertiary,
                 onTertiary = Color.White,
                 background = tokens.canvasBase,
                 onBackground = tokens.inkPrimary,
@@ -545,15 +815,15 @@ fun WesalTheme(
             )
         } else {
             lightColorScheme(
-                primary = accentPalette.primary,
+                primary = resolvedAccent.primary,
                 onPrimary = Color.White,
-                primaryContainer = accentPalette.primaryContainer,
-                onPrimaryContainer = accentPalette.onPrimaryContainer,
-                secondary = accentPalette.secondary,
+                primaryContainer = resolvedAccent.primaryContainer,
+                onPrimaryContainer = resolvedAccent.onPrimaryContainer,
+                secondary = resolvedAccent.secondary,
                 onSecondary = Color.White,
-                secondaryContainer = accentPalette.secondaryContainer,
-                onSecondaryContainer = accentPalette.onSecondaryContainer,
-                tertiary = accentPalette.tertiary,
+                secondaryContainer = resolvedAccent.secondaryContainer,
+                onSecondaryContainer = resolvedAccent.onSecondaryContainer,
+                tertiary = resolvedAccent.tertiary,
                 onTertiary = Color.White,
                 background = tokens.canvasBase,
                 onBackground = tokens.inkPrimary,
@@ -583,6 +853,7 @@ fun WesalTheme(
     CompositionLocalProvider(
         LocalWesalTokens provides tokens,
         LocalWesalColors provides glassColors,
+        LocalWesalReducedMotion provides reducedMotion,
         LocalContentColor provides colorScheme.onBackground,
     ) {
         MaterialTheme(

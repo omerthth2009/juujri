@@ -21,6 +21,8 @@ import com.example.data.model.UsernamePolicy
 import com.example.data.model.UsernameValidationResult
 import com.example.data.model.VisibilityLevel
 import com.example.data.preferences.ThemePreferencesRepository
+import com.example.lifecycle.ErrorDomain
+import com.example.lifecycle.WesalCrashlytics
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -143,38 +145,57 @@ internal class AuthCloudBackupDelegate(
             val email = freshProfile?.email?.takeIf { it.isNotBlank() } ?: user?.email ?: ""
             val folders = freshProfile?.customFolders ?: emptyList()
 
-            val contacts = runCatching {
+            val backupWarnings = mutableListOf<String>()
+            val contacts = try {
                 val snap = FirestoreProvider.getQueryWithCacheFallback(
                     db.collection("users").document(uid).collection("contacts"),
                     timeoutMs = 3_000L,
                 )
                 snap?.toObjects(ContactRecord::class.java).orEmpty()
-            }.getOrDefault(emptyList())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                backupWarnings.add("contacts_read_failed")
+                WesalCrashlytics.logWarning(ErrorDomain.STORAGE, "backup_contacts_read", "Failed reading contacts during backup", e)
+                emptyList()
+            }
 
-            val chats = runCatching {
+            val chats = try {
                 val snap = FirestoreProvider.getQueryWithCacheFallback(
                     db.collection("chats").whereArrayContains("participantIds", uid),
                     timeoutMs = 3_500L,
-                )
-                snap?.toObjects(Chat::class.java).orEmpty().take(250)
-            }.getOrDefault(emptyList())
+                ) ?: return@withContext Result.failure(IllegalStateException("تعذر قراءة المحادثات لإنشاء النسخة الاحتياطية"))
+                snap.toObjects(Chat::class.java).take(250)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.LIST, "chats")
+                return@withContext Result.failure(e)
+            }
 
-            val realStoryCount = runCatching {
+            val realStoryCount = try {
                 val snap = FirestoreProvider.getQueryWithCacheFallback(
                     db.collection("statuses").whereEqualTo("authorId", uid),
                     timeoutMs = 2_000L,
                 )
                 snap?.size() ?: storyCountHint
-            }.getOrDefault(storyCountHint)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                backupWarnings.add("stories_count_failed")
+                WesalCrashlytics.logWarning(ErrorDomain.STORAGE, "backup_story_count", "Failed reading story count during backup", e)
+                storyCountHint
+            }
 
             onProgress("قراءة الرسائل الفعلية من المحادثات…", 2, 5)
             val messagesByChat = LinkedHashMap<String, List<Message>>()
             var totalMessages = 0
+            var failedMessageChats = 0
             chats.filter { it.id.isNotBlank() }.chunked(8).forEach { batch ->
                 val batchResults = coroutineScope {
                     batch.map { chat ->
                         async {
-                            val msgs = runCatching {
+                            val msgs = try {
                                 val msgSnap = FirestoreProvider.getQueryWithCacheFallback(
                                     db.collection("chats").document(chat.id)
                                         .collection("messages")
@@ -182,13 +203,29 @@ internal class AuthCloudBackupDelegate(
                                         .limit(250L),
                                     timeoutMs = 2_500L,
                                 )
-                                msgSnap?.toObjects(
-                                    Message::class.java,
-                                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                                ).orEmpty().sortedWith(
-                                    compareBy<Message> { it.createdAt?.toDate()?.time ?: 0L }.thenBy { it.id }
+                                if (msgSnap == null) {
+                                    failedMessageChats++
+                                    emptyList()
+                                } else {
+                                    msgSnap.toObjects(
+                                        Message::class.java,
+                                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                                    ).sortedWith(
+                                        compareBy<Message> { it.createdAt?.toDate()?.time ?: 0L }.thenBy { it.id }
+                                    )
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                failedMessageChats++
+                                WesalCrashlytics.logWarning(
+                                    domain = ErrorDomain.STORAGE,
+                                    stage = "backup_messages_read",
+                                    message = "Failed reading messages for chat ${chat.id} during backup",
+                                    throwable = e,
                                 )
-                            }.getOrDefault(emptyList())
+                                emptyList()
+                            }
                             chat.id to msgs
                         }
                     }.awaitAll()
@@ -199,6 +236,9 @@ internal class AuthCloudBackupDelegate(
                         totalMessages += msgs.size
                     }
                 }
+            }
+            if (failedMessageChats > 0) {
+                backupWarnings.add("messages_read_failed:$failedMessageChats")
             }
 
             onProgress("تجهيز حزم البيانات والمظهر…", 3, 5)
@@ -241,6 +281,7 @@ internal class AuthCloudBackupDelegate(
                 }
             }
 
+            val backupStatus = if (backupWarnings.isEmpty()) "COMPLETED" else "PARTIAL"
             val effectiveChatCount = maxOf(chats.size, if (chats.isEmpty()) chatCountHint else chats.size)
             val manifestPayload = mapOf(
                 "accountEmail" to email.take(254),
@@ -257,13 +298,13 @@ internal class AuthCloudBackupDelegate(
                 "avatarFrame" to resolvedFrame,
                 "profileTheme" to resolvedTheme,
                 "snapshotSummary" to snapshotJson,
-                "status" to "COMPLETED",
+                "status" to backupStatus,
                 "createdAt" to FieldValue.serverTimestamp(),
             )
             docRef.set(manifestPayload).await()
 
             if (normalizedType == "AUTO") {
-                runCatching {
+                try {
                     val allAuto = db.collection("users").document(uid).collection("backups")
                         .get().await()
                         .toObjects(BackupRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -272,10 +313,18 @@ internal class AuthCloudBackupDelegate(
                     allAuto.drop(4).forEach { stale ->
                         deleteCloudBackup(stale.id)
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    WesalCrashlytics.logWarning(ErrorDomain.STORAGE, "backup_auto_prune", "Failed pruning older auto backups", e)
                 }
             }
 
-            onProgress("اكتمل النسخ الاحتياطي", 5, 5)
+            onProgress(
+                if (backupStatus == "COMPLETED") "اكتمل النسخ الاحتياطي" else "اكتمل النسخ الاحتياطي جزئياً",
+                5,
+                5,
+            )
             val saved = docRef.get().await().toObject(
                 BackupRecord::class.java,
                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
@@ -295,7 +344,7 @@ internal class AuthCloudBackupDelegate(
                 avatarFrame = resolvedFrame,
                 profileTheme = resolvedTheme,
                 snapshotSummary = snapshotJson,
-                status = "COMPLETED",
+                status = backupStatus,
             )
             Result.success(saved)
         } catch (e: CancellationException) {
@@ -324,13 +373,37 @@ internal class AuthCloudBackupDelegate(
             }
 
             onProgress("قراءة حزم النسخة من السحابة…", 1, 5)
-            val chunkDocs = runCatching {
+            var chunkReadFailed = false
+            val restoreWarnings = mutableListOf<String>()
+            val chunkDocs = try {
                 db.collection("users").document(uid).collection("backups")
                     .document(backup.id).collection("chunks")
                     .orderBy("chunkIndex", Query.Direction.ASCENDING)
                     .get().await()
                     .toObjects(BackupChunkRecord::class.java)
-            }.getOrDefault(emptyList())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                chunkReadFailed = true
+                WesalCrashlytics.logWarning(
+                    domain = ErrorDomain.STORAGE,
+                    stage = "restore_chunks_read",
+                    message = "Failed reading backup chunks for ${backup.id}",
+                    throwable = e,
+                )
+                if (backup.chunkCount > 0L) {
+                    return@withContext Result.failure(
+                        IllegalStateException("تعذر قراءة حزم النسخة الاحتياطية من السحابة", e)
+                    )
+                }
+                restoreWarnings.add("تعذر قراءة حزم النسخة الإضافية")
+                emptyList()
+            }
+            if (backup.chunkCount > 0L && chunkDocs.isEmpty()) {
+                return@withContext Result.failure(
+                    IllegalStateException("النسخة الاحتياطية غير مكتملة؛ تعذر العثور على حزم البيانات")
+                )
+            }
             val bundle = withContext(Dispatchers.Default) {
                 BackupPayloadCodec.decodeChunks(chunkDocs.map { it.payloadJson })
             }
@@ -413,19 +486,36 @@ internal class AuthCloudBackupDelegate(
 
             val showOnline = restoredLastSeen != VisibilityLevel.NOBODY.name
             val showPhoto = restoredPhotoPrivacy != VisibilityLevel.NOBODY.name
-            runCatching {
-                db.collection("directory").document(uid).update(
-                    mapOf(
-                        "profileBadge" to restoredBadge,
-                        "avatarFrame" to restoredFrame,
-                        "profileTheme" to restoredProfileTheme,
-                        "profileLinks" to mergedLinks,
-                        "online" to showOnline,
-                        "showOnlineStatus" to showOnline,
-                        "showPhoto" to showPhoto,
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    )
-                ).await()
+            var directorySyncFailed = false
+            try {
+                val restoredDirUpdates = mutableMapOf<String, Any>(
+                    "profileBadge" to restoredBadge,
+                    "avatarFrame" to restoredFrame,
+                    "profileTheme" to restoredProfileTheme,
+                    "profileLinks" to mergedLinks,
+                    "online" to showOnline,
+                    "showOnlineStatus" to showOnline,
+                    "showPhoto" to showPhoto,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+                if (!showPhoto) {
+                    restoredDirUpdates["photoUrl"] = ""
+                    restoredDirUpdates["photoBase64"] = ""
+                } else if (currentProfile != null) {
+                    currentProfile.photoUrl?.takeIf { it.isNotBlank() }?.let {
+                        restoredDirUpdates["photoUrl"] = it.take(500)
+                    }
+                    currentProfile.photoBase64?.takeIf { it.isNotBlank() }?.let {
+                        restoredDirUpdates["photoBase64"] = it.take(180_000)
+                    }
+                }
+                db.collection("directory").document(uid).update(restoredDirUpdates).await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                directorySyncFailed = true
+                restoreWarnings.add("تعذر مزامنة مظهر الدليل العام")
+                WesalCrashlytics.logWarning(ErrorDomain.STORAGE, "restore_directory_sync", "Failed updating directory during restore", e)
             }
 
             themePreferencesRepository?.applyAppearanceFromBackup(
@@ -438,10 +528,17 @@ internal class AuthCloudBackupDelegate(
 
             onProgress("دمج جهات الاتصال…", 3, 5)
             var mergedContacts = 0
-            val existingContactUids = runCatching {
+            var failedContacts = 0
+            val existingContactUids = try {
                 db.collection("users").document(uid).collection("contacts").get().await()
                     .documents.map { it.id }.toSet()
-            }.getOrDefault(emptySet())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                restoreWarnings.add("تعذر قراءة جهات الاتصال الحالية قبل الدمج")
+                WesalCrashlytics.logWarning(ErrorDomain.STORAGE, "restore_existing_contacts_read", "Failed reading existing contacts during restore", e)
+                emptySet()
+            }
 
             bundle.contacts.forEach { c ->
                 val safePeerUid = c.uid.trim()
@@ -454,25 +551,37 @@ internal class AuthCloudBackupDelegate(
                     "normalizedUsername" to c.normalizedUsername?.takeIf { UsernamePolicy.validate(it) is UsernameValidationResult.Valid },
                     "addedAt" to FieldValue.serverTimestamp(),
                 ).filterValues { it != null }
-                runCatching {
+                try {
                     db.collection("users").document(uid).collection("contacts").document(safePeerUid)
                         .set(contactPayload).await()
                     mergedContacts++
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    failedContacts++
+                    WesalCrashlytics.logWarning(ErrorDomain.STORAGE, "restore_contact_write", "Failed restoring contact $safePeerUid", e)
                 }
             }
 
             onProgress("دمج المحادثات المفقودة…", 4, 5)
             var mergedChats = 0
+            var failedChats = 0
             val chatTitleMap = LinkedHashMap<String, String>()
             val chatParticipantsMap = LinkedHashMap<String, List<String>>()
-            val existingChatIds = runCatching {
+            val existingChatIds = try {
                 val snaps = db.collection("chats").whereArrayContains("participantIds", uid).get().await()
                 snaps.documents.forEach { doc ->
                     val pList = (doc.get("participantIds") as? List<*>)?.mapNotNull { it as? String }?.filter { it.isNotBlank() }
                     if (!pList.isNullOrEmpty()) chatParticipantsMap[doc.id] = pList
                 }
                 snaps.documents.map { it.id }.toMutableSet()
-            }.getOrDefault(mutableSetOf())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                restoreWarnings.add("تعذر قراءة المحادثات الحالية قبل الدمج")
+                WesalCrashlytics.logWarning(ErrorDomain.STORAGE, "restore_existing_chats_read", "Failed reading existing chats during restore", e)
+                mutableSetOf()
+            }
 
             bundle.chats.forEach { backedChat ->
                 val chatId = backedChat.id.trim()
@@ -480,7 +589,14 @@ internal class AuthCloudBackupDelegate(
                 chatTitleMap[chatId] = backedChat.title.ifBlank { "محادثة وصال" }
                 if (chatId in existingChatIds) return@forEach
                 val chatRef = db.collection("chats").document(chatId)
-                val remoteSnap = runCatching { chatRef.get().await() }.getOrNull()
+                val remoteSnap = try {
+                    chatRef.get().await()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    WesalCrashlytics.logWarning(ErrorDomain.STORAGE, "restore_chat_exists_check", "Failed checking chat $chatId during restore", e)
+                    null
+                }
                 if (remoteSnap != null && remoteSnap.exists()) {
                     existingChatIds.add(chatId)
                     val remoteParts = (remoteSnap.get("participantIds") as? List<*>)?.mapNotNull { it as? String }?.filter { it.isNotBlank() }
@@ -525,21 +641,34 @@ internal class AuthCloudBackupDelegate(
                     "createdAt" to safeCreatedAt,
                     "updatedAt" to FieldValue.serverTimestamp(),
                 ).filterValues { it != null }
-                runCatching {
+                try {
                     chatRef.set(chatPayload).await()
                     existingChatIds.add(chatId)
                     chatParticipantsMap[chatId] = participants
                     mergedChats++
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    failedChats++
+                    WesalCrashlytics.logWarning(ErrorDomain.STORAGE, "restore_chat_write", "Failed restoring chat $chatId", e)
                 }
             }
 
             onProgress("دمج الرسائل المفقودة دون حذف الحالي…", 5, 5)
             var restoredOwnMessages = 0
             var archivedPeerMessages = 0
-            val existingRestoredIds = runCatching {
+            var failedOwnMessages = 0
+            var failedArchivedMessages = 0
+            val existingRestoredIds = try {
                 db.collection("users").document(uid).collection("restoredMessages").get().await()
                     .documents.map { it.id }.toMutableSet()
-            }.getOrDefault(mutableSetOf())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                restoreWarnings.add("تعذر قراءة الأرشيف المستعاد الحالي")
+                WesalCrashlytics.logWarning(ErrorDomain.STORAGE, "restore_existing_archive_read", "Failed reading restoredMessages archive", e)
+                mutableSetOf()
+            }
 
             val messagesByChat = bundle.messages.groupBy { it.chatId }
             val nowMs = System.currentTimeMillis()
@@ -548,12 +677,17 @@ internal class AuthCloudBackupDelegate(
                 if (chatId.isBlank() || !chatId.matches(validIdRegex)) return@forEach
                 val canWriteChat = chatId in existingChatIds
                 val existingMsgIds = if (canWriteChat) {
-                    runCatching {
+                    try {
                         db.collection("chats").document(chatId).collection("messages").get().await()
                             .documents.flatMap { doc ->
                                 listOfNotNull(doc.id, doc.getString("messageId"))
                             }.toMutableSet()
-                    }.getOrDefault(mutableSetOf())
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        WesalCrashlytics.logWarning(ErrorDomain.STORAGE, "restore_existing_msgs_read", "Failed reading existing messages for chat $chatId", e)
+                        mutableSetOf()
+                    }
                 } else {
                     mutableSetOf()
                 }
@@ -634,11 +768,16 @@ internal class AuthCloudBackupDelegate(
                             "createdAt" to Timestamp(Date(safeSentMs)),
                         ).filterValues { it != null }
 
-                        runCatching {
+                        try {
                             db.collection("chats").document(chatId).collection("messages").document(msgId)
                                 .set(msgPayload).await()
                             existingMsgIds.add(msgId)
                             restoredOwnMessages++
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            failedOwnMessages++
+                            WesalCrashlytics.logWarning(ErrorDomain.STORAGE, "restore_own_msg_write", "Failed restoring message $msgId in chat $chatId", e)
                         }
                     } else if (msg.senderId.isNotBlank() && msg.senderId.matches(validIdRegex)) {
                         val archiveId = "${chatId}__${msgId}".replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(128)
@@ -668,11 +807,16 @@ internal class AuthCloudBackupDelegate(
                             "createdAt" to FieldValue.serverTimestamp(),
                         ).filterValues { it != null }
 
-                        runCatching {
+                        try {
                             db.collection("users").document(uid).collection("restoredMessages").document(archiveId)
                                 .set(archivePayload).await()
                             existingRestoredIds.add(archiveId)
                             archivedPeerMessages++
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            failedArchivedMessages++
+                            WesalCrashlytics.logWarning(ErrorDomain.STORAGE, "restore_archive_msg_write", "Failed archiving peer message $archiveId", e)
                         }
                     }
                 }
@@ -685,6 +829,13 @@ internal class AuthCloudBackupDelegate(
                     archivedPeerMessages = archivedPeerMessages,
                     mergedContacts = mergedContacts,
                     mergedFolders = mergedFolders.size,
+                    failedContacts = failedContacts,
+                    failedChats = failedChats,
+                    failedOwnMessages = failedOwnMessages,
+                    failedArchivedMessages = failedArchivedMessages,
+                    directorySyncFailed = directorySyncFailed,
+                    chunkReadFailed = chunkReadFailed,
+                    warnings = restoreWarnings.toList(),
                 )
             )
         } catch (e: CancellationException) {

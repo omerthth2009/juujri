@@ -14,6 +14,8 @@ import com.example.data.model.StatusBackgroundPreset
 import com.example.data.model.StatusItem
 import com.example.data.model.StatusType
 import com.example.data.model.StoryPrivacy
+import com.example.lifecycle.ErrorDomain
+import com.example.lifecycle.WesalCrashlytics
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
@@ -27,7 +29,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelChildren
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.catch
@@ -35,7 +36,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -81,31 +81,30 @@ open class StatusRepository(
 
     open fun estimatedServerNowMillis(): Long = estimatedServerNowMs()
 
-    private fun estimatedServerNowMs(): Long {
-        val deviceNow = System.currentTimeMillis()
-        val offset = estimatedServerClockOffsetMs
-        return if (offset > 0L) deviceNow + offset else deviceNow
-    }
+    private fun estimatedServerNowMs(): Long = System.currentTimeMillis() + estimatedServerClockOffsetMs
 
     private fun recordServerTimestampsFromSnapshot(docs: List<DocumentSnapshot>, isFromCache: Boolean) {
         if (isFromCache) return
         val deviceNow = System.currentTimeMillis()
-        var maxOffset = 0L
+        var freshestServerMs = 0L
         docs.forEach { doc ->
             if (doc.metadata.hasPendingWrites()) return@forEach
             val createdMs = doc.getTimestamp("createdAt")?.toDate()?.time ?: 0L
             val editedMs = doc.getTimestamp("editedAt")?.toDate()?.time ?: 0L
             val newestServerMs = maxOf(createdMs, editedMs)
-            val observedPositiveOffset = newestServerMs - deviceNow
-            if (observedPositiveOffset > 2_000L && observedPositiveOffset > maxOffset) {
-                maxOffset = observedPositiveOffset
+            if (newestServerMs > freshestServerMs) {
+                freshestServerMs = newestServerMs
             }
         }
-        if (maxOffset > 2_000L) {
-            synchronized(clockLock) {
-                if (maxOffset > estimatedServerClockOffsetMs) {
-                    estimatedServerClockOffsetMs = maxOffset
-                }
+        if (freshestServerMs <= 0L) return
+        val delta = freshestServerMs - deviceNow
+        synchronized(clockLock) {
+            when {
+                delta in 2_000L..MAX_CLOCK_OFFSET_MS -> estimatedServerClockOffsetMs = delta
+                kotlin.math.abs(delta) < 2_000L -> estimatedServerClockOffsetMs = 0L
+                // Only adjust downward when a fresher server timestamp was explicitly confirmed
+                delta in -MAX_CLOCK_OFFSET_MS..-2_000L && estimatedServerClockOffsetMs > 0L ->
+                    estimatedServerClockOffsetMs = 0L
             }
         }
     }
@@ -117,9 +116,8 @@ open class StatusRepository(
         if (uid.isBlank()) return flowOf(emptyList())
         ensureCacheScopeForUid(uid)
         val shared = sharedActiveStatusesFlows.computeIfAbsent(uid) {
-            var skewStepBufferMs = 60_000L
             val audienceFlow = flow {
-                val queryCutoffMs = estimatedServerNowMs() + skewStepBufferMs
+                val queryCutoffMs = estimatedServerNowMs()
                 emitAll(
                     db.collection("statuses")
                         .whereEqualTo("active", true)
@@ -133,29 +131,17 @@ open class StatusRepository(
                             )
                         }
                 )
-            }.retryWhen { cause, attempt ->
-                if (isPermissionDeniedFirestoreError(cause) && attempt < 4) {
-                    val nextBump = when (attempt.toInt()) {
-                        0 -> 5 * 60_000L
-                        1 -> 60 * 60_000L
-                        2 -> 6 * 60 * 60_000L
-                        else -> 24 * 60 * 60_000L
-                    }
-                    skewStepBufferMs = maxOf(skewStepBufferMs, nextBump)
-                    synchronized(clockLock) {
-                        if (nextBump > estimatedServerClockOffsetMs) {
-                            estimatedServerClockOffsetMs = nextBump
-                        }
-                    }
-                    Log.w("StatusRepository", "Retrying statuses audience query with +${skewStepBufferMs}ms clock buffer")
-                    delay(150L)
-                    true
-                } else {
-                    false
-                }
             }.catch { error ->
                 if (isPermissionDeniedFirestoreError(error)) {
-                    Log.w("StatusRepository", "Audience status listener blocked by permission/clock skew; falling back to own active statuses")
+                    // C-04: Do NOT mutate server clock offset on PERMISSION_DENIED.
+                    // Surface the permission rejection diagnostically and fall back to own active statuses.
+                    Log.w("StatusRepository", "Audience status listener rejected with PERMISSION_DENIED; falling back to own active statuses")
+                    WesalCrashlytics.logWarning(
+                        domain = ErrorDomain.FIRESTORE,
+                        stage = "statuses_audience_permission_denied",
+                        message = "Statuses audience query denied; falling back to author-owned statuses",
+                        throwable = error,
+                    )
                     emit(emptyList())
                 } else {
                     throw error
@@ -525,7 +511,7 @@ open class StatusRepository(
         blockedIds: Set<String> = emptySet(),
     ) {
         val uid = auth.currentUser?.uid ?: return
-        runCatching {
+        try {
             val docs = db.collection("statuses")
                 .whereEqualTo("authorId", uid)
                 .whereEqualTo("active", true)
@@ -550,6 +536,15 @@ open class StatusRepository(
                 }
             }
             if (updatedAny) batch.commit().await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            WesalCrashlytics.logWarning(
+                domain = ErrorDomain.FIRESTORE,
+                stage = "sync_active_stories_audience",
+                message = "Failed updating active stories audience",
+                throwable = e,
+            )
         }
     }
 
@@ -557,11 +552,40 @@ open class StatusRepository(
         return try {
             requireUserId()
             val docRef = db.collection("statuses").document(statusId)
-            val storagePath = runCatching { docRef.get().await().getString("storagePath") }.getOrNull()
-            if (!storagePath.isNullOrBlank()) {
-                runCatching { storageRepository.deleteObject(storagePath) }
+            val snapshot = docRef.get().await()
+            if (!snapshot.exists()) {
+                return Result.success(Unit)
             }
+            val storagePath = snapshot.getString("storagePath")
+
+            // C-10: Delete the Firestore status document FIRST so a failed delete never leaves
+            // a live status pointing to a permanently deleted media file.
             docRef.delete().await()
+
+            if (!storagePath.isNullOrBlank()) {
+                val cleanupResult = try {
+                    storageRepository.deleteObject(storagePath)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+                val cleanupErr = cleanupResult.exceptionOrNull()
+                if (cleanupErr != null) {
+                    WesalCrashlytics.logWarning(
+                        domain = ErrorDomain.STORAGE,
+                        stage = "status_media_cleanup_failed",
+                        message = "Status document deleted but storage cleanup failed for $statusId",
+                        throwable = cleanupErr,
+                    )
+                    return Result.failure(
+                        IllegalStateException(
+                            "تم حذف القصة من القائمة، لكن تعذر حذف ملف الوسائط من التخزين",
+                            cleanupErr,
+                        )
+                    )
+                }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -572,6 +596,8 @@ open class StatusRepository(
     }
 
     companion object {
+        private const val MAX_CLOCK_OFFSET_MS = 24L * 60L * 60L * 1000L
+
         fun computeAudienceUids(
             authorUid: String,
             privacyMode: StoryPrivacy,

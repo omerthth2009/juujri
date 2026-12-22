@@ -6,7 +6,6 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.firestore.extractRootFirestoreMessage
 import com.example.data.model.CallRecord
 import com.example.data.model.CallStatus
-import com.example.data.model.CallType
 import com.example.data.model.Chat
 import com.example.data.model.ChatSortOrder
 import com.example.data.model.ChatType
@@ -46,6 +45,12 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+/**
+ * Feature ViewModels and unidirectional UI state holders.
+ *
+ * Package `com.example.ui.viewmodel` bridges repositories and domain use cases to Compose
+ * screens via lifecycle-safe `StateFlow` and `SharedFlow` streams.
+ */
 enum class ChatFilter {
     ALL,
     PERSONAL,

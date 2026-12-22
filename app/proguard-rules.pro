@@ -26,10 +26,6 @@
 # Preserve Lottie dynamic property keypaths
 -keep class com.airbnb.lottie.** { *; }
 
-# Preserve Rive Android JNI & runtime classes
--keep class app.rive.runtime.** { *; }
--dontwarn app.rive.runtime.**
-
 # Preserve Haze & Telephoto & Biometric
 -keep class dev.chrisbanes.haze.** { *; }
 -keep class me.saket.telephoto.** { *; }

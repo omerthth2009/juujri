@@ -1,5 +1,6 @@
 package com.example.data.repository.chat
 
+import com.example.data.firestore.BoundedLruCache
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
 import com.example.data.firestore.observeSnapshotsOnBackground
@@ -11,11 +12,14 @@ import com.example.data.model.GroupActivityType
 import com.example.data.model.MessageType
 import com.example.data.model.RsvpResponse
 import com.example.data.model.ScheduledMessage
+import com.example.lifecycle.ErrorDomain
+import com.example.lifecycle.WesalCrashlytics
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Source
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -23,6 +27,8 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import java.util.concurrent.ConcurrentHashMap
 
@@ -39,12 +45,17 @@ internal class ChatScheduledAndActivitiesDelegate(
         text: String,
         replyToId: String?,
         replyPreview: String?,
+        messageId: String?,
     ) -> Result<Unit>,
+    private val nowMillisProvider: () -> Long = { System.currentTimeMillis() },
 ) {
-    private val sharedScheduledMessagesFlows = ConcurrentHashMap<String, SharedFlow<Result<List<ScheduledMessage>>>>()
+    private val sharedScheduledMessagesFlows = BoundedLruCache<String, SharedFlow<Result<List<ScheduledMessage>>>>(maxEntries = 8)
+    private val dispatchMutex = Mutex()
+    private val activeDispatchIds = ConcurrentHashMap.newKeySet<String>()
 
     fun clearCaches() {
         sharedScheduledMessagesFlows.clear()
+        activeDispatchIds.clear()
     }
 
     fun observeScheduledMessages(uid: String): Flow<List<ScheduledMessage>> = flow {
@@ -55,7 +66,7 @@ internal class ChatScheduledAndActivitiesDelegate(
         }
         ensureCacheScopeForUid(activeUid)
         val path = "users/$activeUid/scheduledMessages"
-        val shared = sharedScheduledMessagesFlows.computeIfAbsent(activeUid) {
+        val shared = sharedScheduledMessagesFlows.getOrPut(activeUid) {
             db.collection("users").document(activeUid).collection("scheduledMessages")
                 .observeSnapshotsOnBackground { snapshot ->
                     snapshot.toObjects(
@@ -145,35 +156,105 @@ internal class ChatScheduledAndActivitiesDelegate(
         }
     }
 
-    suspend fun dispatchDueScheduledMessages(chats: List<Chat>, senderName: String): Int {
-        val uid = auth.currentUser?.uid ?: return 0
-        val now = System.currentTimeMillis()
-        val pending = runCatching {
-            db.collection("users").document(uid).collection("scheduledMessages")
-                .whereEqualTo("status", "PENDING")
-                .get()
-                .await()
-                .toObjects(ScheduledMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-        }.getOrNull() ?: return 0
-
-        val chatMap = chats.associateBy { it.id }.toMutableMap()
-        var dispatched = 0
-        pending.filter { it.scheduledForMillis <= now }.forEach { item ->
-            val targetChat = chatMap[item.chatId] ?: getChatById(item.chatId)?.also {
-                chatMap[it.id] = it
-            } ?: return@forEach
-            sendScheduledText(
-                targetChat,
-                senderName,
-                item.text,
-                item.replyToId,
-                item.replyPreview,
-            ).onSuccess {
-                updateScheduledStatus(item.id, "SENT")
-                dispatched++
+    suspend fun dispatchDueScheduledMessages(chats: List<Chat>, senderName: String): Int =
+        dispatchMutex.withLock {
+            val uid = auth.currentUser?.uid ?: return@withLock 0
+            val now = nowMillisProvider()
+            val pending = try {
+                db.collection("users").document(uid).collection("scheduledMessages")
+                    .whereEqualTo("status", "PENDING")
+                    .get()
+                    .await()
+                    .toObjects(ScheduledMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                handleFirestoreError(e, OperationType.LIST, "users/$uid/scheduledMessages")
+                WesalCrashlytics.logWarning(
+                    domain = ErrorDomain.FIRESTORE,
+                    stage = "scheduled_dispatch_query_failed",
+                    message = "Failed fetching due scheduled messages",
+                    throwable = e,
+                )
+                return@withLock 0
             }
+
+            val chatMap = chats.associateBy { it.id }.toMutableMap()
+            var dispatched = 0
+            pending.filter { it.id.isNotBlank() && it.scheduledForMillis <= now }.forEach { item ->
+                if (!activeDispatchIds.add(item.id)) return@forEach
+                try {
+                    val targetChat = chatMap[item.chatId] ?: getChatById(item.chatId)?.also {
+                        chatMap[it.id] = it
+                    } ?: return@forEach
+                    val deterministicMsgId = deterministicMessageId(item.id)
+                    val alreadyDelivered = try {
+                        val snap = db.collection("chats").document(targetChat.id)
+                            .collection("messages").document(deterministicMsgId)
+                            .get(Source.SERVER)
+                            .await()
+                        snap.exists()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // Fall back to sending with deterministic messageId; log warning for visibility.
+                        WesalCrashlytics.logWarning(
+                            domain = ErrorDomain.FIRESTORE,
+                            stage = "scheduled_dedupe_check_failed",
+                            message = "Could not verify prior delivery for scheduled message ${item.id}",
+                            throwable = e,
+                        )
+                        false
+                    }
+                    if (alreadyDelivered) {
+                        updateScheduledStatus(item.id, "SENT").onFailure { err ->
+                            WesalCrashlytics.logWarning(
+                                domain = ErrorDomain.FIRESTORE,
+                                stage = "scheduled_mark_sent_failed",
+                                message = "Failed marking already-delivered scheduled message ${item.id} as SENT",
+                                throwable = err,
+                            )
+                        }
+                        return@forEach
+                    }
+
+                    sendScheduledText(
+                        targetChat,
+                        senderName,
+                        item.text,
+                        item.replyToId,
+                        item.replyPreview,
+                        deterministicMsgId,
+                    ).onSuccess {
+                        updateScheduledStatus(item.id, "SENT").onFailure { err ->
+                            WesalCrashlytics.logWarning(
+                                domain = ErrorDomain.FIRESTORE,
+                                stage = "scheduled_mark_sent_failed",
+                                message = "Failed marking scheduled message ${item.id} as SENT",
+                                throwable = err,
+                            )
+                        }
+                        dispatched++
+                    }.onFailure { err ->
+                        WesalCrashlytics.logWarning(
+                            domain = ErrorDomain.FIRESTORE,
+                            stage = "scheduled_send_failed",
+                            message = "Failed dispatching scheduled message ${item.id}",
+                            throwable = err,
+                        )
+                    }
+                } finally {
+                    activeDispatchIds.remove(item.id)
+                }
+            }
+            dispatched
         }
-        return dispatched
+
+    companion object {
+        private val MESSAGE_ID_SANITIZER = Regex("[^A-Za-z0-9_\\-]")
+
+        fun deterministicMessageId(scheduledId: String): String =
+            "sched_${scheduledId.trim().replace(MESSAGE_ID_SANITIZER, "_")}".take(128)
     }
 
     fun observeGroupActivities(chatId: String, uid: String): Flow<List<GroupActivity>> = flow {
@@ -247,12 +328,16 @@ internal class ChatScheduledAndActivitiesDelegate(
     ): Result<Unit> {
         return try {
             val uid = requireUserId()
-            val nextRsvps = activity.rsvps.toMutableMap()
-            nextRsvps[uid] = response.name
-            db.collection("chats").document(chatId)
+            val activityRef = db.collection("chats").document(chatId)
                 .collection("activities").document(activity.id)
-                .update("rsvps", nextRsvps)
-                .await()
+            db.runTransaction { transaction ->
+                val snap = transaction.get(activityRef)
+                if (!snap.exists()) {
+                    throw IllegalStateException("النشاط غير موجود")
+                }
+                transaction.update(activityRef, "rsvps.$uid", response.name)
+                null
+            }.await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -268,21 +353,32 @@ internal class ChatScheduledAndActivitiesDelegate(
     ): Result<Unit> {
         return try {
             val uid = requireUserId()
-            val nextCompleted = !activity.completed
-            val nextCompletedBy = if (nextCompleted) {
-                (activity.completedBy + uid).distinct().take(200)
-            } else {
-                activity.completedBy.filterNot { it == uid }
-            }
-            db.collection("chats").document(chatId)
+            val activityRef = db.collection("chats").document(chatId)
                 .collection("activities").document(activity.id)
-                .update(
+            db.runTransaction { transaction ->
+                val snap = transaction.get(activityRef)
+                if (!snap.exists()) {
+                    throw IllegalStateException("النشاط غير موجود")
+                }
+                val liveCompleted = snap.getBoolean("completed") ?: false
+                val liveCompletedBy = (snap.get("completedBy") as? List<*>)
+                    ?.mapNotNull { it as? String }
+                    .orEmpty()
+                val nextCompleted = !liveCompleted
+                val nextCompletedBy = if (nextCompleted) {
+                    (liveCompletedBy + uid).distinct().take(200)
+                } else {
+                    liveCompletedBy.filterNot { it == uid }
+                }
+                transaction.update(
+                    activityRef,
                     mapOf(
                         "completed" to nextCompleted,
                         "completedBy" to nextCompletedBy,
                     )
                 )
-                .await()
+                null
+            }.await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

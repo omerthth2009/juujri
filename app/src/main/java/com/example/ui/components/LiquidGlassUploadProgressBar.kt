@@ -22,6 +22,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -77,7 +78,8 @@ fun LiquidGlassUploadProgressBar(
         label = "liquidGlassUploadFraction",
     )
 
-    val sweepPhase by if (isLifecycleActive && (isIndeterminate || safeTarget in 0.001f..0.999f)) {
+    val reducedMotion = com.example.ui.theme.LocalWesalReducedMotion.current
+    val sweepPhase by if (isLifecycleActive && !reducedMotion && (isIndeterminate || safeTarget in 0.001f..0.999f)) {
         val transition = rememberInfiniteTransition(label = "liquidGlassWaveSweep")
         transition.animateFloat(
             initialValue = 0f,
@@ -113,109 +115,118 @@ fun LiquidGlassUploadProgressBar(
                 }
             },
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            if (w <= 0f || h <= 0f) return@Canvas
-
-            val radiusPx = h / 2f
-            val corner = CornerRadius(radiusPx, radiusPx)
-
-            // 1) Translucent glass tube base
-            drawRoundRect(
-                color = trackBase,
-                topLeft = Offset.Zero,
-                size = size,
-                cornerRadius = corner,
-            )
-
-            val tubePath = Path().apply {
-                addRoundRect(
-                    androidx.compose.ui.geometry.RoundRect(
-                        left = 0f,
-                        top = 0f,
-                        right = w,
-                        bottom = h,
-                        cornerRadius = corner,
-                    )
-                )
-            }
-
-            clipPath(tubePath) {
-                if (isIndeterminate) {
-                    val pillW = (w * 0.34f).coerceAtLeast(h * 1.6f)
-                    val travel = w + pillW
-                    val rawStart = -pillW + travel * sweepPhase
-                    val pillLeft = if (layoutDirection == LayoutDirection.Rtl) {
-                        w - rawStart - pillW
-                    } else {
-                        rawStart
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val w = size.width
+                    val h = size.height
+                    val radiusPx = (h / 2f).coerceAtLeast(1f)
+                    val corner = CornerRadius(radiusPx, radiusPx)
+                    val tubePath = Path().apply {
+                        if (w > 0f && h > 0f) {
+                            addRoundRect(
+                                androidx.compose.ui.geometry.RoundRect(
+                                    left = 0f,
+                                    top = 0f,
+                                    right = w,
+                                    bottom = h,
+                                    cornerRadius = corner,
+                                )
+                            )
+                        }
                     }
-                    val pillBrush = Brush.horizontalGradient(
-                        colors = listOf(
-                            fillPrimary.copy(alpha = 0.15f),
-                            fillPrimary,
-                            fillHighlight,
-                            fillPrimary.copy(alpha = 0.15f),
-                        ),
-                        startX = pillLeft,
-                        endX = pillLeft + pillW,
+                    val glareBrush = Brush.verticalGradient(
+                        colors = listOf(topGlare, Color.Transparent),
+                        startY = 0f,
+                        endY = (h * 0.48f).coerceAtLeast(1f),
                     )
-                    drawRoundRect(
-                        brush = pillBrush,
-                        topLeft = Offset(pillLeft, 0f),
-                        size = Size(pillW, h),
-                        cornerRadius = corner,
+                    val determinateColors = listOf(fillPrimary, fillHighlight)
+                    val indeterminateColors = listOf(
+                        fillPrimary.copy(alpha = 0.15f),
+                        fillPrimary,
+                        fillHighlight,
+                        fillPrimary.copy(alpha = 0.15f),
                     )
-                } else {
-                    val fillW = (w * animatedFraction).coerceIn(0f, w)
-                    if (fillW > 0.5f) {
-                        val fillLeft = if (layoutDirection == LayoutDirection.Rtl) w - fillW else 0f
-                        val liquidBrush = Brush.horizontalGradient(
-                            colors = listOf(fillPrimary, fillHighlight),
-                            startX = fillLeft,
-                            endX = fillLeft + fillW.coerceAtLeast(1f),
-                        )
+                    onDrawBehind {
+                        if (w <= 0f || h <= 0f) return@onDrawBehind
+
+                        // 1) Translucent glass tube base
                         drawRoundRect(
-                            brush = liquidBrush,
-                            topLeft = Offset(fillLeft, 0f),
-                            size = Size(fillW, h),
+                            color = trackBase,
+                            topLeft = Offset.Zero,
+                            size = size,
                             cornerRadius = corner,
                         )
 
-                        // Subtle animated liquid meniscus highlight inside the filled capsule
-                        val shimmerW = (fillW * 0.36f).coerceIn(h, w * 0.32f)
-                        val shimmerTravel = fillW + shimmerW
-                        val shimmerStart = fillLeft - shimmerW + shimmerTravel * sweepPhase
-                        val shimmerAlpha = 0.28f + 0.08f * sin(sweepPhase * 2.0 * PI).toFloat()
-                        drawRect(
-                            brush = Brush.horizontalGradient(
-                                colors = listOf(
-                                    Color.Transparent,
-                                    Color.White.copy(alpha = shimmerAlpha.coerceIn(0.12f, 0.38f)),
-                                    Color.Transparent,
-                                ),
-                                startX = shimmerStart,
-                                endX = shimmerStart + shimmerW,
-                            ),
-                            topLeft = Offset(fillLeft, 0f),
-                            size = Size(fillW, h),
-                        )
-                    }
-                }
+                        clipPath(tubePath) {
+                            if (isIndeterminate) {
+                                val pillW = (w * 0.34f).coerceAtLeast(h * 1.6f)
+                                val travel = w + pillW
+                                val rawStart = -pillW + travel * sweepPhase
+                                val pillLeft = if (layoutDirection == LayoutDirection.Rtl) {
+                                    w - rawStart - pillW
+                                } else {
+                                    rawStart
+                                }
+                                val pillBrush = Brush.horizontalGradient(
+                                    colors = indeterminateColors,
+                                    startX = pillLeft,
+                                    endX = pillLeft + pillW,
+                                )
+                                drawRoundRect(
+                                    brush = pillBrush,
+                                    topLeft = Offset(pillLeft, 0f),
+                                    size = Size(pillW, h),
+                                    cornerRadius = corner,
+                                )
+                            } else {
+                                val fillW = (w * animatedFraction).coerceIn(0f, w)
+                                if (fillW > 0.5f) {
+                                    val fillLeft = if (layoutDirection == LayoutDirection.Rtl) w - fillW else 0f
+                                    val liquidBrush = Brush.horizontalGradient(
+                                        colors = determinateColors,
+                                        startX = fillLeft,
+                                        endX = fillLeft + fillW.coerceAtLeast(1f),
+                                    )
+                                    drawRoundRect(
+                                        brush = liquidBrush,
+                                        topLeft = Offset(fillLeft, 0f),
+                                        size = Size(fillW, h),
+                                        cornerRadius = corner,
+                                    )
 
-                // 2) Crisp glass-tube top specular rim line
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(topGlare, Color.Transparent),
-                        startY = 0f,
-                        endY = h * 0.48f,
-                    ),
-                    topLeft = Offset.Zero,
-                    size = Size(w, h * 0.48f),
-                )
-            }
-        }
+                                    // Subtle animated liquid meniscus highlight inside the filled capsule
+                                    val shimmerW = (fillW * 0.36f).coerceIn(h, w * 0.32f)
+                                    val shimmerTravel = fillW + shimmerW
+                                    val shimmerStart = fillLeft - shimmerW + shimmerTravel * sweepPhase
+                                    val shimmerAlpha = 0.28f + 0.08f * sin(sweepPhase * 2.0 * PI).toFloat()
+                                    drawRect(
+                                        brush = Brush.horizontalGradient(
+                                            colors = listOf(
+                                                Color.Transparent,
+                                                Color.White.copy(alpha = shimmerAlpha.coerceIn(0.12f, 0.38f)),
+                                                Color.Transparent,
+                                            ),
+                                            startX = shimmerStart,
+                                            endX = shimmerStart + shimmerW,
+                                        ),
+                                        topLeft = Offset(fillLeft, 0f),
+                                        size = Size(fillW, h),
+                                    )
+                                }
+                            }
+
+                            // 2) Crisp glass-tube top specular rim line
+                            drawRect(
+                                brush = glareBrush,
+                                topLeft = Offset.Zero,
+                                size = Size(w, h * 0.48f),
+                            )
+                        }
+                    }
+                },
+        )
     }
 }
 

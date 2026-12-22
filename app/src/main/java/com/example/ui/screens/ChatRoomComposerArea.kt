@@ -242,7 +242,7 @@ internal fun ChatRoomComposerArea(
             },
         )
     } else if (previewRecording != null) {
-        val rec = previewRecording!!
+        val rec = previewRecording ?: return
         GlassVoicePreviewBar(
             recording = rec,
             isPlaying = isPreviewPlaying,

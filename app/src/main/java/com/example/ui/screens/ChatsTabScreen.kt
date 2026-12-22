@@ -91,8 +91,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -114,11 +117,12 @@ import com.example.data.model.UsernamePolicy
 import com.example.ui.components.AnimatedTypingDots
 import com.example.ui.components.EmptyStatePanel
 import com.example.ui.components.GlassSkeletonList
+import com.example.ui.components.QuickDarkModeToggleButton
 import com.example.ui.components.TopBarOverflowAction
 import com.example.ui.components.WesalAvatar
+import com.example.ui.components.WesalBadgePill
 import com.example.ui.components.WesalFilterPill
 import com.example.ui.components.WesalListDivider
-import com.example.ui.components.WesalLottieStatusPill
 import com.example.ui.components.WesalPanel
 import com.example.ui.components.WesalPrimaryButton
 import com.example.ui.components.WesalProfileBadgeIcon
@@ -153,6 +157,7 @@ fun ChatsTabScreen(
     onOpenBookmarks: () -> Unit = {},
     onCreateGroupClick: () -> Unit = {},
     onOpenRealtimeChat: (String) -> Unit = {},
+    onToggleDarkMode: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val chatsState by viewModel.filteredChats.collectAsStateWithLifecycle()
@@ -176,6 +181,7 @@ fun ChatsTabScreen(
     val pendingSyncChatCount = remember(allChats) { allChats.count { it.pendingSync } }
     val tokens = WesalThemeTokens.colors
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val shareFailedFallback = stringResource(id = R.string.share_app_apk_failed)
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -239,6 +245,15 @@ fun ChatsTabScreen(
             onSearchQueryChange = viewModel::updateSearchQuery,
             searchPlaceholder = stringResource(id = R.string.search_chats_hint),
             searchTestTag = "chats_search_input",
+            actions = {
+                if (onToggleDarkMode != null) {
+                    QuickDarkModeToggleButton(
+                        isDark = tokens.isDark,
+                        onToggle = { onToggleDarkMode(tokens.isDark) },
+                        testTag = "chats_quick_dark_toggle",
+                    )
+                }
+            },
             expandedSearchFooter = {
                 Row(
                     modifier = Modifier
@@ -593,6 +608,7 @@ fun ChatsTabScreen(
                                         confirmValueChange = { value ->
                                             when (value) {
                                                 SwipeToDismissBoxValue.EndToStart -> {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                     viewModel.toggleArchiveChat(chat.id)
                                                     scope.launch {
                                                         val res = snackbarHostState.showSnackbar(
@@ -607,6 +623,7 @@ fun ChatsTabScreen(
                                                     false
                                                 }
                                                 SwipeToDismissBoxValue.StartToEnd -> {
+                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                     viewModel.togglePinChat(chat.id)
                                                     scope.launch {
                                                         val res = snackbarHostState.showSnackbar(
@@ -624,14 +641,23 @@ fun ChatsTabScreen(
                                             }
                                         }
                                     )
-                                    Column {
+                                    val reducedMotion = com.example.ui.theme.LocalWesalReducedMotion.current
+                                    Column(
+                                        modifier = Modifier.animateItem(
+                                            fadeInSpec = com.example.ui.theme.WesalMotion.itemFadeInSpec(reducedMotion),
+                                            placementSpec = com.example.ui.theme.WesalMotion.itemPlacementSpec(reducedMotion),
+                                            fadeOutSpec = com.example.ui.theme.WesalMotion.itemFadeOutSpec(reducedMotion),
+                                        ),
+                                    ) {
                                         SwipeToDismissBox(
                                             state = dismissState,
                                             backgroundContent = {
                                                 val dir = dismissState.dismissDirection
+                                                val progress = dismissState.progress.coerceIn(0f, 1f)
+                                                val iconScale = (0.78f + progress * 0.34f).coerceIn(0.78f, 1.12f)
                                                 val bgColor = when (dir) {
-                                                    SwipeToDismissBoxValue.EndToStart -> tokens.surfaceOverlay.copy(alpha = 0.7f)
-                                                    SwipeToDismissBoxValue.StartToEnd -> tokens.accentSoft.copy(alpha = 0.7f)
+                                                    SwipeToDismissBoxValue.EndToStart -> tokens.surfaceOverlay.copy(alpha = (0.45f + progress * 0.45f).coerceIn(0f, 0.9f))
+                                                    SwipeToDismissBoxValue.StartToEnd -> tokens.accentSoft.copy(alpha = (0.45f + progress * 0.45f).coerceIn(0f, 0.9f))
                                                     SwipeToDismissBoxValue.Settled -> Color.Transparent
                                                 }
                                                 Box(
@@ -642,13 +668,43 @@ fun ChatsTabScreen(
                                                     contentAlignment = if (dir == SwipeToDismissBoxValue.StartToEnd) Alignment.CenterStart else Alignment.CenterEnd,
                                                 ) {
                                                     if (dir == SwipeToDismissBoxValue.StartToEnd) {
-                                                        Icon(Icons.Rounded.PushPin, contentDescription = null, tint = tokens.accentInk)
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                            modifier = Modifier.graphicsLayer {
+                                                                scaleX = iconScale
+                                                                scaleY = iconScale
+                                                            },
+                                                        ) {
+                                                            Icon(Icons.Rounded.PushPin, contentDescription = null, tint = tokens.accentInk)
+                                                            Text(
+                                                                text = if (isChatPinned) "إلغاء التثبيت" else "تثبيت",
+                                                                style = MaterialTheme.typography.labelLarge,
+                                                                color = tokens.accentInk,
+                                                                fontWeight = FontWeight.Bold,
+                                                            )
+                                                        }
                                                     } else if (dir == SwipeToDismissBoxValue.EndToStart) {
-                                                        Icon(
-                                                            if (isChatArchived) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
-                                                            contentDescription = null,
-                                                            tint = tokens.inkSecondary,
-                                                        )
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                            modifier = Modifier.graphicsLayer {
+                                                                scaleX = iconScale
+                                                                scaleY = iconScale
+                                                            },
+                                                        ) {
+                                                            Text(
+                                                                text = if (isChatArchived) "استعادة" else "أرشفة",
+                                                                style = MaterialTheme.typography.labelLarge,
+                                                                color = tokens.inkSecondary,
+                                                                fontWeight = FontWeight.Bold,
+                                                            )
+                                                            Icon(
+                                                                if (isChatArchived) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
+                                                                contentDescription = null,
+                                                                tint = tokens.inkSecondary,
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             },
@@ -810,6 +866,12 @@ fun ChatsTabScreen(
         val isMuted = targetChat.id in mutedIds
         val isArchived = targetChat.id in archivedIds
 
+        val targetPeerId = targetChat.peerId(viewModel.currentUserId)
+        val targetPeer = targetPeerId?.let { directoryMap[it] }
+        val targetTitle = targetChat.displayTitle(viewModel.currentUserId, directoryMap)
+        val targetUnread = targetChat.unreadCountFor(viewModel.currentUserId)
+        val targetPreview = targetChat.lastMessageText.ifBlank { "لا توجد رسائل بعد" }
+
         ModalBottomSheet(
             onDismissRequest = { actionTargetChat = null },
             containerColor = tokens.surfaceElevated,
@@ -818,15 +880,59 @@ fun ChatsTabScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    text = targetChat.displayTitle(viewModel.currentUserId, directoryMap),
-                    style = MaterialTheme.typography.titleLarge,
-                    color = tokens.inkPrimary,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(bottom = 4.dp),
-                )
+                // Interactive Live Preview Header Card
+                WesalPanel(
+                    containerColor = tokens.surfaceGrouped,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("chat_action_preview_card"),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            WesalAvatar(
+                                name = targetTitle,
+                                size = 44.dp,
+                                online = targetPeer?.online == true && targetPeer.showOnlineStatus,
+                                isGroup = targetChat.resolvedType() == ChatType.GROUP,
+                                isSavedMessages = targetPeerId == null && targetChat.resolvedType() == ChatType.DIRECT,
+                                photoBase64 = targetPeer?.visiblePhotoBase64(),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = targetTitle,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = tokens.inkPrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = formatChatListTime(targetChat.lastMessageAt ?: targetChat.updatedAt),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.inkMuted,
+                                )
+                            }
+                            if (targetUnread > 0) {
+                                WesalBadgePill(text = "$targetUnread غير مقروء")
+                            }
+                        }
+                        Text(
+                            text = targetPreview,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.inkSecondary,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
 
                 ChatActionSheetRow(
                     icon = Icons.AutoMirrored.Rounded.Chat,

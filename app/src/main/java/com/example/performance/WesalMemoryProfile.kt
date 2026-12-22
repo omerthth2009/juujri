@@ -3,6 +3,7 @@ package com.example.performance
 import android.app.ActivityManager
 import android.content.Context
 import android.os.PowerManager
+import android.provider.Settings
 
 enum class WesalRamTier {
     LOW,
@@ -62,7 +63,21 @@ data class WesalMemoryProfile(
         fun resolveOrDefault(context: Context?): WesalMemoryProfile =
             if (context != null) resolve(context) else (cached ?: Default)
 
+        fun isSystemAnimatorDisabled(context: Context?): Boolean {
+            val resolver = context?.applicationContext?.contentResolver
+                ?: context?.contentResolver
+                ?: return false
+            return runCatching {
+                Settings.Global.getFloat(
+                    resolver,
+                    Settings.Global.ANIMATOR_DURATION_SCALE,
+                    1f,
+                ) == 0f
+            }.getOrDefault(false)
+        }
+
         fun shouldReduceContinuousAnimations(context: Context?): Boolean {
+            if (isSystemAnimatorDisabled(context)) return true
             val profile = resolveOrDefault(context)
             if (profile.tier == WesalRamTier.LOW || profile.reduceContinuousAnimations) return true
             val pm = context?.applicationContext?.let {

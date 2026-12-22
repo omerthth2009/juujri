@@ -68,17 +68,16 @@ object ApkShareHelper {
             if (!targetFile.exists() || targetFile.length() != sourceFile.length()) {
                 val tempFile = File(shareDir, "$targetName.tmp")
                 runCatching { if (tempFile.exists()) tempFile.delete() }
-                sourceFile.inputStream().use { input ->
-                    tempFile.outputStream().use { output ->
-                        input.copyTo(output, bufferSize = DEFAULT_BUFFER_SIZE * 8)
+                try {
+                    sourceFile.inputStream().use { input ->
+                        tempFile.outputStream().use { output ->
+                            MediaCompressor.streamCopyWithCancellation(input, output, bufferSize = DEFAULT_BUFFER_SIZE * 8)
+                        }
                     }
-                }
-                if (targetFile.exists()) {
-                    targetFile.delete()
-                }
-                if (!tempFile.renameTo(targetFile)) {
-                    tempFile.copyTo(targetFile, overwrite = true)
-                    tempFile.delete()
+                    MediaCompressor.safeReplaceFile(tempFile, targetFile).getOrThrow()
+                } catch (t: Throwable) {
+                    runCatching { tempFile.delete() }
+                    throw t
                 }
             }
 

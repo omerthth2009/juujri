@@ -22,20 +22,33 @@ const db = getFirestore(DATABASE_ID);
 async function dispatchFcmPush(uid, userData, payload) {
   const token = userData && typeof userData.fcmToken === "string" ? userData.fcmToken.trim() : "";
   if (!token) return;
+  const rawData = payload.data || {};
+  const stringData = {};
+  for (const [k, v] of Object.entries(rawData)) {
+    if (v !== undefined && v !== null) {
+      stringData[k] = String(v);
+    }
+  }
+  stringData.title = String(payload.title || "وصال");
+  stringData.body = String(payload.body || "");
+  stringData.channelId = String(payload.channelId || "wesal_messages");
+  stringData.visibility = String(payload.visibility || "PRIVATE");
+  stringData.sentAtMs = String(Date.now());
+
+  const androidConfig = {
+    priority: "high",
+  };
+  if (typeof payload.ttlMs === "number" && payload.ttlMs > 0) {
+    androidConfig.ttl = payload.ttlMs;
+  }
+
   try {
+    // Data-only FCM message guarantees WesalMessagingService handles recipientUid isolation,
+    // lock-screen visibility, CallStyle UI, and messageId deduplication without OS duplicates.
     await admin.messaging().send({
       token,
-      notification: {
-        title: payload.title,
-        body: payload.body,
-      },
-      data: payload.data || {},
-      android: {
-        priority: "high",
-        notification: {
-          channelId: payload.channelId || "wesal_messages",
-        },
-      },
+      data: stringData,
+      android: androidConfig,
     });
   } catch (err) {
     const code = err && err.code ? String(err.code) : "";
@@ -121,8 +134,10 @@ exports.notifyOnNewMessage = onDocumentCreated(
           title,
           body,
           channelId: "wesal_messages",
+          visibility: "PRIVATE",
           data: {
-            type: "MESSAGE",
+            type: chat && chat.type === "GROUP" ? "GROUP_MESSAGE" : "MESSAGE",
+            isGroup: String(Boolean(chat && chat.type === "GROUP")),
             recipientUid: String(uid),
             chatId: String(chatId),
             messageId: String(event.params.messageId),
@@ -143,7 +158,67 @@ exports.notifyOnIncomingCall = onDocumentCreated(
     const snap = event.data;
     if (!snap) return;
     const call = snap.data();
-    if (!call || call.status !== "RINGING" || !call.calleeId) return;
+    if (!call || call.status !== "RINGING") return;
+
+    const title = String(call.callerName || "مستخدم وصال").slice(0, 80);
+    const label = call.groupCall
+      ? (call.callType === "VIDEO" ? "مكالمة فيديو جماعية واردة" : "مكالمة صوتية جماعية واردة")
+      : (call.callType === "VIDEO" ? "مكالمة فيديو واردة" : "مكالمة صوتية واردة");
+
+    if (call.groupCall) {
+      const recipients = Array.from(
+        new Set(Array.isArray(call.participantIds) ? call.participantIds : [])
+      )
+        .filter((uid) => typeof uid === "string" && uid && uid !== call.callerId)
+        .slice(0, 31);
+      if (recipients.length === 0) return;
+
+      await Promise.all(
+        recipients.map(async (uid) => {
+          const userSnap = await db.collection("users").doc(uid).get();
+          const userData = userSnap.data() || {};
+          if (
+            Array.isArray(userData.blockedUserIds) &&
+            userData.blockedUserIds.includes(call.callerId)
+          ) {
+            return;
+          }
+          await db
+            .collection("users")
+            .doc(uid)
+            .collection("notifications")
+            .add({
+              type: "CALL",
+              title,
+              body: label,
+              callId: String(event.params.callId),
+              peerId: call.callerId || "",
+              read: false,
+              createdAt: admin.firestore.FieldValue.serverTimestamp(),
+            });
+
+          await dispatchFcmPush(uid, userData, {
+            title,
+            body: label,
+            channelId: "wesal_calls",
+            visibility: "PUBLIC",
+            ttlMs: 60000,
+            data: {
+              type: "CALL",
+              recipientUid: String(uid),
+              callId: String(event.params.callId),
+              peerId: String(call.callerId || ""),
+              callType: String(call.callType || "AUDIO"),
+              isVideo: String(call.callType === "VIDEO"),
+              groupCall: "true",
+            },
+          });
+        })
+      );
+      return;
+    }
+
+    if (!call.calleeId) return;
 
     const calleeSnap = await db.collection("users").doc(call.calleeId).get();
     const callee = calleeSnap.data() || {};
@@ -158,10 +233,6 @@ exports.notifyOnIncomingCall = onDocumentCreated(
       return;
     }
 
-    const title = String(call.callerName || "مستخدم وصال").slice(0, 80);
-    const label =
-      call.callType === "VIDEO" ? "مكالمة فيديو واردة" : "مكالمة صوتية واردة";
-
     await db
       .collection("users")
       .doc(call.calleeId)
@@ -170,6 +241,7 @@ exports.notifyOnIncomingCall = onDocumentCreated(
         type: "CALL",
         title,
         body: label,
+        callId: String(event.params.callId),
         peerId: call.callerId || "",
         read: false,
         createdAt: admin.firestore.FieldValue.serverTimestamp(),
@@ -179,11 +251,16 @@ exports.notifyOnIncomingCall = onDocumentCreated(
       title,
       body: label,
       channelId: "wesal_calls",
+      visibility: "PUBLIC",
+      ttlMs: 60000,
       data: {
         type: "CALL",
         recipientUid: String(call.calleeId),
         callId: String(event.params.callId),
         peerId: String(call.callerId || ""),
+        callType: String(call.callType || "AUDIO"),
+        isVideo: String(call.callType === "VIDEO"),
+        groupCall: "false",
       },
     });
   }
@@ -266,28 +343,39 @@ async function deleteExpiredStatusObject(storagePath) {
 
 exports.expireOldStories = onSchedule("every 30 minutes", async () => {
   const now = admin.firestore.Timestamp.now();
-  const expiredSnap = await db
-    .collection("statuses")
-    .where("active", "==", true)
-    .where("expiresAt", "<=", now)
-    .limit(200)
-    .get();
+  const maxBatches = 10;
+  for (let round = 0; round < maxBatches; round++) {
+    // Query active && expiresAt <= now without filtering archived == false in Firestore
+    // so legacy stories missing the `archived` field still match and expire safely.
+    const expiredSnap = await db
+      .collection("statuses")
+      .where("active", "==", true)
+      .where("expiresAt", "<=", now)
+      .limit(200)
+      .get();
 
-  if (expiredSnap.empty) return;
-  const batch = db.batch();
-  await Promise.all(
-    expiredSnap.docs.map(async (doc) => {
-      const data = doc.data();
-      if (data && typeof data.storagePath === "string" && data.storagePath.trim()) {
-        await deleteExpiredStatusObject(data.storagePath);
-      }
-      batch.update(doc.ref, {
-        active: false,
-        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-      });
-    })
-  );
-  await batch.commit();
+    if (expiredSnap.empty) break;
+    const batch = db.batch();
+    await Promise.all(
+      expiredSnap.docs.map(async (doc) => {
+        const data = doc.data() || {};
+        const isArchived = data.archived === true;
+        if (!isArchived && typeof data.storagePath === "string" && data.storagePath.trim()) {
+          await deleteExpiredStatusObject(data.storagePath);
+        }
+        const updatePayload = {
+          active: false,
+          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+        };
+        if (data.archived === undefined) {
+          updatePayload.archived = false;
+        }
+        batch.update(doc.ref, updatePayload);
+      })
+    );
+    await batch.commit();
+    if (expiredSnap.size < 200) break;
+  }
 });
 
 exports.cleanupOnUserDeleted = onDocumentDeleted(

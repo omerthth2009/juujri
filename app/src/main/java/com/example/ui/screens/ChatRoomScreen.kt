@@ -78,6 +78,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -121,6 +124,7 @@ import com.example.data.notifications.WesalNotificationHelper
 import com.example.ui.components.AnimatedTypingDots
 import com.example.ui.components.ChatAuroraWallpaper
 import com.example.ui.components.EmptyStatePanel
+import com.example.ui.components.FloatingReactionBurstHost
 import com.example.ui.components.FrostedGlassSurface
 import com.example.ui.components.GlassDateSeparator
 import com.example.ui.components.GlassMessageBubble
@@ -128,6 +132,7 @@ import com.example.ui.components.GlassSkeletonList
 import com.example.ui.components.MiniVoicePlayerBanner
 import com.example.ui.components.PendingLocationDraft
 import com.example.ui.components.PinnedMessageGlassBar
+import com.example.ui.components.ReactionBurstEvent
 import com.example.ui.components.TopBarOverflowAction
 import com.example.ui.components.UnreadMessagesDivider
 import com.example.ui.components.WesalAvatar
@@ -188,6 +193,7 @@ fun ChatRoomScreen(
     val profile by viewModel.currentUserProfile.collectAsStateWithLifecycle()
     val globalWallpaper by viewModel.globalWallpaperPreset.collectAsStateWithLifecycle()
     val globalAccent by viewModel.globalAccentPalette.collectAsStateWithLifecycle()
+    val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val bubbleStyle by viewModel.bubbleStyle.collectAsStateWithLifecycle()
     val fontScale by viewModel.fontScale.collectAsStateWithLifecycle()
     val perChatWallpaper by viewModel.perChatWallpaper.collectAsStateWithLifecycle()
@@ -272,6 +278,15 @@ fun ChatRoomScreen(
     val reminderTargetMessageState = remember { mutableStateOf<Message?>(null) }
     val showSmartToolsSheetState = remember { mutableStateOf(false) }
     var lottieSuccessMessage by remember { mutableStateOf<String?>(null) }
+    val reactionBursts = remember { mutableStateListOf<ReactionBurstEvent>() }
+    var nextReactionBurstId by remember { mutableLongStateOf(1L) }
+    val launchReactionBurst: (String, Boolean) -> Unit = { emoji, fromMine ->
+        if (reactionBursts.size >= 6) {
+            reactionBursts.removeAt(0)
+        }
+        val id = nextReactionBurstId++
+        reactionBursts.add(ReactionBurstEvent(id = id, emoji = emoji, fromMine = fromMine))
+    }
 
     LaunchedEffect(lottieSuccessMessage) {
         if (lottieSuccessMessage != null) {
@@ -320,6 +335,7 @@ fun ChatRoomScreen(
     }
     var seenIncomingInitialized by remember(viewModel.chatId) { mutableStateOf(false) }
     var lastKnownIncomingTailId by remember(viewModel.chatId) { mutableStateOf<String?>(null) }
+    var pendingScrolledUnreadCount by remember(viewModel.chatId) { mutableIntStateOf(0) }
     LaunchedEffect(rawMessages.lastOrNull()?.id, messagesState is UiState.Success) {
         val tail = rawMessages.lastOrNull()
         if (!seenIncomingInitialized) {
@@ -331,13 +347,18 @@ fun ChatRoomScreen(
             lastKnownIncomingTailId = tail.id
             if (tail.senderId != viewModel.currentUserId && !tail.deleted) {
                 viewModel.playIncomingSoundCue()
+                val totalVisible = listState.layoutInfo.totalItemsCount
+                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                if (totalVisible > 4 && lastVisible < (totalVisible - 3)) {
+                    pendingScrolledUnreadCount++
+                }
             }
         }
     }
     val threadCountsByMessageId = remember(rawMessages) {
         rawMessages
-            .filter { !it.deleted && !it.replyToId.isNullOrBlank() }
-            .groupingBy { it.replyToId!! }
+            .mapNotNull { msg -> msg.replyToId?.takeIf { !msg.deleted && it.isNotBlank() } }
+            .groupingBy { it }
             .eachCount()
     }
     val windowedMessages = remember(rawMessages, visibleMessageLimit) {
@@ -428,6 +449,11 @@ fun ChatRoomScreen(
             total > 4 && lastVisible < (total - 2)
         }
     }
+    LaunchedEffect(showScrollToBottom) {
+        if (!showScrollToBottom && pendingScrolledUnreadCount > 0) {
+            pendingScrolledUnreadCount = 0
+        }
+    }
 
     val floatingDateLabel by remember {
         derivedStateOf {
@@ -498,7 +524,7 @@ fun ChatRoomScreen(
                     val label = withContext(Dispatchers.IO) {
                         runCatching {
                             @Suppress("DEPRECATION")
-                            val list = Geocoder(context, Locale("ar")).getFromLocation(loc.latitude, loc.longitude, 1)
+                            val list = Geocoder(context, Locale.forLanguageTag("ar")).getFromLocation(loc.latitude, loc.longitude, 1)
                             val addr = list?.firstOrNull()
                             listOfNotNull(addr?.thoroughfare, addr?.locality, addr?.countryName)
                                 .filter { it.isNotBlank() }
@@ -540,7 +566,7 @@ fun ChatRoomScreen(
         onResult = { uri ->
             if (uri != null) {
                 scope.launch {
-                    ChatMediaManager.inspectAndStageFileUri(context, uri)
+                    ChatMediaManager.inspectAndStageFileUri(context, uri, ownerUid = viewModel.currentUserId)
                         .onSuccess { staged -> viewModel.sendStagedFile(staged) }
                         .onFailure { err ->
                             snackbarHostState.showSnackbar(err.localizedMessage ?: "تعذر إرفاق الملف")
@@ -656,6 +682,7 @@ fun ChatRoomScreen(
         accentPalette = effectiveAccent,
         bubbleStyle = bubbleStyle,
         fontScale = fontScale,
+        themeMode = themeMode,
     ) {
         val themedGlass = LocalWesalColors.current
         WesalSkyProvider(modifier = Modifier.fillMaxSize()) {
@@ -1254,7 +1281,14 @@ fun ChatRoomScreen(
                                             prev.senderId != message.senderId || prev.resolvedType() == MessageType.SYSTEM
                                         val isLastInCluster = next == null || nextStartsNewDay || nextHasUnreadDivider ||
                                             next.senderId != message.senderId || next.resolvedType() == MessageType.SYSTEM
-                                        Column {
+                                        val reducedMotion = com.example.ui.theme.LocalWesalReducedMotion.current
+                                        Column(
+                                            modifier = Modifier.animateItem(
+                                                fadeInSpec = com.example.ui.theme.WesalMotion.itemFadeInSpec(reducedMotion),
+                                                placementSpec = com.example.ui.theme.WesalMotion.itemPlacementSpec(reducedMotion),
+                                                fadeOutSpec = com.example.ui.theme.WesalMotion.itemFadeOutSpec(reducedMotion),
+                                            ),
+                                        ) {
                                             if (showDateHeader) {
                                                 GlassDateSeparator(label = formatDateSeparator(message.createdAt))
                                             }
@@ -1338,6 +1372,13 @@ fun ChatRoomScreen(
                                             },
                                             onReactionClick = { emoji ->
                                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                val alreadyReacted = message.reactions[viewModel.currentUserId] == emoji
+                                                if (!alreadyReacted) {
+                                                    launchReactionBurst(
+                                                        emoji,
+                                                        if (isChannel) false else message.senderId == viewModel.currentUserId,
+                                                    )
+                                                }
                                                 viewModel.toggleReaction(message, emoji)
                                             },
                                             onVotePoll = { msg, optIdx -> viewModel.votePoll(msg, optIdx) },
@@ -1450,29 +1491,58 @@ fun ChatRoomScreen(
                             .align(Alignment.BottomEnd)
                             .padding(14.dp),
                     ) {
-                        FrostedGlassSurface(
-                            shape = CircleShape,
-                            containerColor = glass.glassHigh,
-                            elevation = 6.dp,
-                            onClick = {
-                                scope.launch {
-                                    if (displayedMessages.isNotEmpty()) {
-                                        listState.animateScrollToItem(displayedMessages.lastIndex)
+                        Box(contentAlignment = Alignment.TopEnd) {
+                            FrostedGlassSurface(
+                                shape = CircleShape,
+                                containerColor = glass.glassHigh,
+                                elevation = 6.dp,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    pendingScrolledUnreadCount = 0
+                                    scope.launch {
+                                        if (displayedMessages.isNotEmpty()) {
+                                            val offset = if (hasOlderMessages && !showInChatSearch) 1 else 0
+                                            listState.animateScrollToItem(displayedMessages.lastIndex + offset)
+                                        }
                                     }
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("scroll_to_bottom_fab"),
+                            ) {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                                        contentDescription = "النزول للأسفل",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(26.dp),
+                                    )
                                 }
-                            },
-                            modifier = Modifier.size(48.dp),
-                        ) {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                                    contentDescription = "النزول للأسفل",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(26.dp),
-                                )
+                            }
+                            if (pendingScrolledUnreadCount > 0) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                    shadowElevation = 2.dp,
+                                ) {
+                                    Text(
+                                        text = if (pendingScrolledUnreadCount > 99) "99+" else pendingScrolledUnreadCount.toString(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
                             }
                         }
                     }
+
+                    FloatingReactionBurstHost(
+                        bursts = reactionBursts,
+                        onBurstFinished = { finishedId ->
+                            reactionBursts.removeAll { it.id == finishedId }
+                        },
+                    )
 
                     androidx.compose.animation.AnimatedVisibility(
                         visible = lottieSuccessMessage != null,
@@ -1624,6 +1694,13 @@ fun ChatRoomScreen(
         onRefreshLocationPreview = ::fetchLocationForPreview,
         onStartCall = onStartCall,
         onShowSnackbar = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
+        onReactionBurst = { msg, emoji ->
+            val alreadyReacted = msg.reactions[viewModel.currentUserId] == emoji
+            if (!alreadyReacted) {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                launchReactionBurst(emoji, if (isChannel) false else msg.senderId == viewModel.currentUserId)
+            }
+        },
     )
     }
     }
@@ -1659,6 +1736,10 @@ private fun ChatRoomMiniVoicePlayerSlot(
             },
             onCycleSpeed = { voiceManager.cyclePlaybackSpeed() },
             onStop = { voiceManager.stopPlayback() },
+            onSeek = { fraction ->
+                val msgId = playbackState.playingMessageId ?: return@MiniVoicePlayerBanner
+                voiceManager.seekToFraction(msgId, fraction, commit = true)
+            },
         )
     }
 }

@@ -62,11 +62,15 @@ import com.example.ui.components.AppCheckDebugSettingsRow
 import com.example.ui.components.ChatAuroraWallpaper
 import com.example.ui.components.FrostedGlassSurface
 import com.example.ui.components.GlassGradientButton
+import com.example.ui.components.QuickDarkModeToggleButton
+import com.example.ui.components.ThemeModeSegmentedBar
 import com.example.ui.components.WesalAvatar
 import com.example.ui.components.WesalSectionTopBar
 import com.example.ui.theme.LocalWesalColors
 import com.example.ui.theme.WallpaperPreset
 import com.example.ui.theme.WesalDimens
+import com.example.ui.theme.WesalThemeMode
+import com.example.ui.theme.WesalThemeTokens
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -89,14 +93,26 @@ internal fun GuestSettingsTab(
     onShowAppCheckDebug: () -> Unit,
     onTriggerGoogleUpgrade: () -> Unit,
     onExitGuest: () -> Unit,
+    themeMode: WesalThemeMode = WesalThemeMode.AUTO,
 ) {
     val context = LocalContext.current
     val glass = LocalWesalColors.current
+    val tokens = WesalThemeTokens.colors
 
     Column(modifier = Modifier.fillMaxSize()) {
         WesalSectionTopBar(
             title = stringResource(R.string.tab_settings),
             onBack = onBack,
+            actions = {
+                QuickDarkModeToggleButton(
+                    isDark = tokens.isDark,
+                    onToggle = {
+                        val next = if (tokens.isDark) WesalThemeMode.LIGHT else WesalThemeMode.DARK
+                        scope.launch { themePreferencesRepository.setThemeMode(next) }
+                    },
+                    testTag = "guest_quick_dark_toggle",
+                )
+            },
         )
         Box(
             modifier = Modifier
@@ -253,8 +269,15 @@ internal fun GuestSettingsTab(
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(21.dp),
                             )
-                            Text("خلفية المحادثة", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text("المظهر وخلفية المحادثة", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         }
+
+                        ThemeModeSegmentedBar(
+                            selectedMode = themeMode,
+                            onSelectMode = { mode ->
+                                scope.launch { themePreferencesRepository.setThemeMode(mode) }
+                            },
+                        )
 
                         Box(
                             modifier = Modifier

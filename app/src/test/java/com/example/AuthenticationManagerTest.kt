@@ -303,7 +303,7 @@ class AuthenticationManagerTest {
             return Result.success(Unit)
         }
 
-        override suspend fun syncFcmToken() {
+        override suspend fun syncFcmToken(expectedUid: String?) {
             fcmSyncCount++
         }
 

@@ -746,3 +746,173 @@ test("A.5 origin sign-download: blocks deleted, expired, missing, and path-misma
   assert.equal(rFwdExpired.ok, false);
   assert.equal(rFwdExpired.status, 403);
 });
+
+test("A.6 C-09 security hardening: enforces strict MIME allowlists, required contentType, and safe filenames", async () => {
+  const docs = {
+    "chats/chat_ab": {
+      fields: docFields({ type: "DIRECT", participantIds: ["uid_a", "uid_b"], adminIds: ["uid_a", "uid_b"] }),
+    },
+    "users/uid_a/outboxMessages/msg_img_c09": {
+      fields: docFields({ chatId: "chat_ab", type: "IMAGE", status: "SENDING" }),
+    },
+    "users/uid_a/outboxMessages/msg_file_c09": {
+      fields: docFields({ chatId: "chat_ab", type: "FILE", status: "SENDING" }),
+    },
+    "users/uid_a/outboxMessages/msg_voice_c09": {
+      fields: docFields({ chatId: "chat_ab", type: "AUDIO", status: "SENDING" }),
+    },
+  };
+  const deps = { fetchDoc: makeFetchDoc(docs), nowMs: () => FIXED_NOW_MS };
+
+  // 1. SVG path or image/svg+xml MIME blocked for avatars & chat_media
+  assert.equal(parseStoragePath("avatars/uid_a/evil.svg"), null);
+  assert.equal(parseStoragePath("chat_media/chat_ab/msg_img_c09/.hidden"), null);
+
+  const avatarJpg = parseStoragePath("avatars/uid_a/pic.jpg");
+  const rAvatarSvg = await authorizeRequest(
+    "sign-upload",
+    avatarJpg.target,
+    avatarJpg.cleanPath,
+    "uid_a",
+    "tok_a",
+    { action: "sign-upload", storagePath: avatarJpg.cleanPath, contentType: "image/svg+xml", fileSizeBytes: 1024 },
+    deps,
+  );
+  assert.equal(rAvatarSvg.ok, false);
+  assert.equal(rAvatarSvg.status, 415);
+
+  const rAvatarMissingMime = await authorizeRequest(
+    "sign-upload",
+    avatarJpg.target,
+    avatarJpg.cleanPath,
+    "uid_a",
+    "tok_a",
+    { action: "sign-upload", storagePath: avatarJpg.cleanPath, fileSizeBytes: 1024 },
+    deps,
+  );
+  assert.equal(rAvatarMissingMime.ok, false);
+  assert.equal(rAvatarMissingMime.status, 415);
+
+  // 2. Voice missing contentType rejected
+  const voicePath = parseStoragePath("voice_messages/chat_ab/msg_voice_c09.m4a");
+  const rVoiceMissing = await authorizeRequest(
+    "sign-upload",
+    voicePath.target,
+    voicePath.cleanPath,
+    "uid_a",
+    "tok_a",
+    { action: "sign-upload", storagePath: voicePath.cleanPath, fileSizeBytes: 2048 },
+    deps,
+  );
+  assert.equal(rVoiceMissing.ok, false);
+  assert.equal(rVoiceMissing.status, 400);
+
+  // 3. chat_file rejects active web / script / executable / APK MIME types
+  const apkFile = parseStoragePath("chats/chat_ab/uid_a/msg_file_c09_app.apk");
+  const rApk = await authorizeRequest(
+    "sign-upload",
+    apkFile.target,
+    apkFile.cleanPath,
+    "uid_a",
+    "tok_a",
+    {
+      action: "sign-upload",
+      storagePath: apkFile.cleanPath,
+      contentType: "application/vnd.android.package-archive",
+      fileSizeBytes: 4096,
+      chatId: "chat_ab",
+      messageId: "msg_file_c09",
+    },
+    deps,
+  );
+  assert.equal(rApk.ok, false);
+  assert.equal(rApk.status, 415);
+
+  // 4. Status image extension cannot spoof video MIME type
+  const statusImg = parseStoragePath("statuses/uid_a/items/st_c09.jpg");
+  const rStatusMismatch = await authorizeRequest(
+    "sign-upload",
+    statusImg.target,
+    statusImg.cleanPath,
+    "uid_a",
+    "tok_a",
+    {
+      action: "sign-upload",
+      storagePath: statusImg.cleanPath,
+      contentType: "video/mp4",
+      fileSizeBytes: 4096,
+    },
+    deps,
+  );
+  assert.equal(rStatusMismatch.ok, false);
+  assert.equal(rStatusMismatch.status, 415);
+});
+
+test("A.7 C-06 avatar privacy: avatar sign-download enforces directory showPhoto and allows owner", async () => {
+  const docs = {
+    "directory/uid_public": {
+      fields: docFields({ uid: "uid_public", showPhoto: true }),
+    },
+    "directory/uid_hidden": {
+      fields: docFields({ uid: "uid_hidden", showPhoto: false }),
+    },
+  };
+  const deps = { fetchDoc: makeFetchDoc(docs), nowMs: () => FIXED_NOW_MS };
+
+  const publicAvatar = parseStoragePath("avatars/uid_public/avatar_1.jpg");
+  assert.deepEqual(
+    await authorizeRequest(
+      "sign-download",
+      publicAvatar.target,
+      publicAvatar.cleanPath,
+      "uid_viewer",
+      "tok_viewer",
+      { action: "sign-download", storagePath: publicAvatar.cleanPath },
+      deps,
+    ),
+    { ok: true },
+  );
+
+  const hiddenAvatar = parseStoragePath("avatars/uid_hidden/avatar_2.jpg");
+  const blockedViewer = await authorizeRequest(
+    "sign-download",
+    hiddenAvatar.target,
+    hiddenAvatar.cleanPath,
+    "uid_viewer",
+    "tok_viewer",
+    { action: "sign-download", storagePath: hiddenAvatar.cleanPath },
+    deps,
+  );
+  assert.equal(blockedViewer.ok, false);
+  assert.equal(blockedViewer.status, 403);
+
+  // Owner always allowed even when showPhoto=false
+  assert.deepEqual(
+    await authorizeRequest(
+      "sign-download",
+      hiddenAvatar.target,
+      hiddenAvatar.cleanPath,
+      "uid_hidden",
+      "tok_hidden",
+      { action: "sign-download", storagePath: hiddenAvatar.cleanPath },
+      deps,
+    ),
+    { ok: true },
+  );
+
+  // Missing directory doc fails closed
+  const missingAvatar = parseStoragePath("avatars/uid_missing/avatar_3.jpg");
+  const blockedMissing = await authorizeRequest(
+    "sign-download",
+    missingAvatar.target,
+    missingAvatar.cleanPath,
+    "uid_viewer",
+    "tok_viewer",
+    { action: "sign-download", storagePath: missingAvatar.cleanPath },
+    deps,
+  );
+  assert.equal(blockedMissing.ok, false);
+  assert.equal(blockedMissing.status, 403);
+});
+
+

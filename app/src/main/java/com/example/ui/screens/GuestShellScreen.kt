@@ -164,6 +164,9 @@ fun GuestAppShell(
     val notificationTone by themePreferencesRepository.notificationToneFlow.collectAsStateWithLifecycle(
         initialValue = NotificationTonePreset.SYSTEM_DEFAULT
     )
+    val themeMode by themePreferencesRepository.themeModeFlow.collectAsStateWithLifecycle(
+        initialValue = com.example.ui.theme.WesalThemeMode.AUTO
+    )
 
     val guestName = "ضيف وصال"
     val guestAbout = "وضع محلي بدون حساب"
@@ -971,6 +974,7 @@ fun GuestAppShell(
                                 onShowAppCheckDebug = { showAppCheckDebugDialog = true },
                                 onTriggerGoogleUpgrade = triggerGoogleUpgrade,
                                 onExitGuest = onExitGuest,
+                                themeMode = themeMode,
                             )
                         }
                     }

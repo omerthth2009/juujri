@@ -18,21 +18,30 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Base64
+import android.util.Base64InputStream
 import androidx.compose.runtime.Immutable
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.example.core.media.WesalAudioFocusController
+import com.example.core.storage.WesalStoragePaths
 import com.example.data.notifications.WesalNotificationHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.InputStream
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.min
 
 data class RecordedVoiceNote(
@@ -71,6 +80,12 @@ sealed interface VoiceExportResult {
     data class ShareReady(val uri: Uri, val fileName: String) : VoiceExportResult
 }
 
+/**
+ * Manages voice-note recording, previewing, playback, scrubbing, audio focus, caching, and export.
+ *
+ * Package `com.example.data.media` encapsulates local media compression, audio recording/playback,
+ * sound cues, and remote Supabase Storage object transfers.
+ */
 class VoiceNoteManager(
     private val context: Context,
     private val storageRepository: SupabaseStorageRepository = SupabaseStorageRepository.getInstance(),
@@ -96,6 +111,11 @@ class VoiceNoteManager(
         }
     }
 
+    private val audioFocus = WesalAudioFocusController(context.applicationContext)
+    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val recordingFinalizing = AtomicBoolean(false)
+    @Volatile
+    private var maxDurationReachedFlag: Boolean = false
     private var recorder: MediaRecorder? = null
     private var outputFile: File? = null
     private var activeSegmentStartMs: Long = 0L
@@ -176,15 +196,21 @@ class VoiceNoteManager(
         return try {
             stopPlayback()
             discardPreview()
-            cancelRecording()
+            cancelRecording(synchronous = true)
+            recordingFinalizing.set(false)
+            maxDurationReachedFlag = false
 
-            val dir = File(context.cacheDir, "voice_recordings").apply { mkdirs() }
+            val dir = WesalStoragePaths.voiceRecordingsDir(context)
             val file = File(dir, "voice_${System.currentTimeMillis()}.m4a")
             val mediaRecorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 MediaRecorder(context)
             } else {
                 @Suppress("DEPRECATION")
                 MediaRecorder()
+            }
+
+            audioFocus.requestFocus(WesalAudioFocusController.Usage.VOICE_RECORDING) {
+                pauseRecording()
             }
 
             mediaRecorder.apply {
@@ -194,6 +220,24 @@ class VoiceNoteManager(
                 setAudioEncodingBitRate(32000)
                 setAudioSamplingRate(22050)
                 setMaxDuration(MAX_RECORDING_DURATION_MS.toInt())
+                setOnInfoListener { mr, what, _ ->
+                    if (mr === recorder &&
+                        (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED ||
+                            what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED)
+                    ) {
+                        maxDurationReachedFlag = true
+                        scope.launch(Dispatchers.Main.immediate) {
+                            finishRecordingForPreview()
+                        }
+                    }
+                }
+                setOnErrorListener { mr, _, _ ->
+                    if (mr === recorder) {
+                        scope.launch(Dispatchers.Main.immediate) {
+                            cancelRecording()
+                        }
+                    }
+                }
                 setOutputFile(file.absolutePath)
                 prepare()
                 start()
@@ -212,7 +256,7 @@ class VoiceNoteManager(
             launchAmplitudePolling(scope)
             Result.success(Unit)
         } catch (e: Exception) {
-            cancelRecording()
+            cancelRecording(synchronous = true)
             Result.failure(e)
         }
     }
@@ -227,6 +271,7 @@ class VoiceNoteManager(
             _isPausedRecording.value = true
             amplitudeJob?.cancel()
             amplitudeJob = null
+            audioFocus.abandonFocus()
             true
         } catch (_: Exception) {
             false
@@ -241,6 +286,9 @@ class VoiceNoteManager(
             return false
         }
         return try {
+            audioFocus.requestFocus(WesalAudioFocusController.Usage.VOICE_RECORDING) {
+                pauseRecording()
+            }
             activeRecorder.resume()
             activeSegmentStartMs = System.currentTimeMillis()
             _isPausedRecording.value = false
@@ -282,32 +330,57 @@ class VoiceNoteManager(
     }
 
     fun stopAndBuildRecording(): Result<RecordedVoiceNote> {
-        val file = outputFile ?: return Result.failure(IllegalStateException("لا يوجد تسجيل نشط"))
-        val duration = currentElapsedMs().coerceAtLeast(500L)
+        if (!recordingFinalizing.compareAndSet(false, true)) {
+            val preview = _previewRecording.value
+            return if (preview != null) {
+                Result.success(preview)
+            } else {
+                Result.failure(IllegalStateException("لا يوجد تسجيل نشط"))
+            }
+        }
+        val file = outputFile
+        if (file == null) {
+            recordingFinalizing.set(false)
+            return Result.failure(IllegalStateException("لا يوجد تسجيل نشط"))
+        }
+        val duration = if (maxDurationReachedFlag) {
+            MAX_RECORDING_DURATION_MS
+        } else {
+            currentElapsedMs().coerceAtLeast(500L)
+        }
         return try {
             amplitudeJob?.cancel()
             amplitudeJob = null
-            recorder?.apply {
-                try {
-                    stop()
-                } catch (_: Exception) {
-                }
-                release()
-            }
+            val activeRecorder = recorder
             recorder = null
+            activeRecorder?.setOnInfoListener(null)
+            activeRecorder?.setOnErrorListener(null)
+            try {
+                // Stop synchronously so the MP4/AAC header is flushed before inspecting file size,
+                // then release native recorder handles off the Main thread.
+                activeRecorder?.stop()
+            } catch (_: Exception) {
+            }
+            if (activeRecorder != null) {
+                cleanupScope.launch {
+                    runCatching { activeRecorder.release() }
+                }
+            }
             _isRecording.value = false
             _isPausedRecording.value = false
             _recordingDurationMs.value = 0L
             accumulatedDurationMs = 0L
+            maxDurationReachedFlag = false
             outputFile = null
+            audioFocus.abandonFocus()
 
             val sizeBytes = if (file.exists()) file.length() else 0L
             if (sizeBytes < 256L) {
-                file.delete()
+                deleteFileOffMain(file)
                 return Result.failure(IllegalStateException("التسجيل الصوتي قصير جداً أو فارغ"))
             }
             if (sizeBytes > MAX_VOICE_BYTES) {
-                file.delete()
+                deleteFileOffMain(file)
                 return Result.failure(IllegalArgumentException("حجم التسجيل الصوتي يتجاوز الحد المسموح"))
             }
 
@@ -322,9 +395,11 @@ class VoiceNoteManager(
                 )
             )
         } catch (e: Exception) {
-            file.delete()
+            deleteFileOffMain(file)
             cancelRecording()
             Result.failure(e)
+        } finally {
+            recordingFinalizing.set(false)
         }
     }
 
@@ -359,7 +434,11 @@ class VoiceNoteManager(
             if (_isPreviewPlaying.value) {
                 runCatching { active.pause() }
                 _isPreviewPlaying.value = false
+                audioFocus.abandonFocus()
             } else {
+                audioFocus.requestFocus(WesalAudioFocusController.Usage.VOICE_PLAYBACK) {
+                    pausePreviewForAudioFocus()
+                }
                 runCatching { active.start() }
                 _isPreviewPlaying.value = true
             }
@@ -373,9 +452,9 @@ class VoiceNoteManager(
             runCatching {
                 val fileToPlay = rec.localFilePath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
                     ?: rec.base64.takeIf { it.isNotBlank() }?.let { b64 ->
-                        File(context.cacheDir, "voice_preview_temp.m4a").apply {
-                            writeBytes(Base64.decode(b64, Base64.DEFAULT))
-                            currentPreviewTempFile = this
+                        val target = WesalStoragePaths.voicePreviewTempFile(context)
+                        streamDecodeBase64ToFile(b64, target).getOrNull()?.also {
+                            currentPreviewTempFile = it
                         }
                     }
                     ?: return@launch
@@ -392,6 +471,9 @@ class VoiceNoteManager(
                         stopPreviewPlayer()
                         _previewProgress.value = 0f
                     }
+                    audioFocus.requestFocus(WesalAudioFocusController.Usage.VOICE_PLAYBACK) {
+                        pausePreviewForAudioFocus()
+                    }
                     start()
                 }
                 withContext(Dispatchers.Main) {
@@ -399,15 +481,19 @@ class VoiceNoteManager(
                     _isPreviewPlaying.value = true
                     _previewProgress.value = initialFraction
                     while (previewPlayer === mp) {
-                        if (mp.isPlaying) {
-                            val total = mp.duration.coerceAtLeast(1)
-                            val pos = mp.currentPosition.coerceAtLeast(0)
+                        val snapshot = withContext(Dispatchers.Default) {
+                            if (previewPlayer !== mp) null else runCatching {
+                                Triple(mp.isPlaying, mp.currentPosition.coerceAtLeast(0), mp.duration.coerceAtLeast(1))
+                            }.getOrNull()
+                        } ?: break
+                        val (playing, pos, total) = snapshot
+                        if (playing) {
                             _isPreviewPlaying.value = true
                             _previewProgress.value = (pos.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                            delay(55L)
+                            delay(150L)
                         } else {
                             if (_isPreviewPlaying.value) _isPreviewPlaying.value = false
-                            delay(140L)
+                            delay(250L)
                         }
                     }
                 }
@@ -419,11 +505,17 @@ class VoiceNoteManager(
         }
     }
 
+    private fun pausePreviewForAudioFocus() {
+        runCatching { previewPlayer?.pause() }
+        _isPreviewPlaying.value = false
+        audioFocus.abandonFocus()
+    }
+
     fun discardPreview() {
         stopPreviewPlayer()
         val prev = _previewRecording.value
         prev?.localFilePath?.let { path ->
-            runCatching { File(path).delete() }
+            deleteFileOffMain(File(path))
         }
         pendingPreviewSeekFraction = 0f
         _previewRecording.value = null
@@ -442,33 +534,47 @@ class VoiceNoteManager(
     private fun stopPreviewPlayer() {
         previewJob?.cancel()
         previewJob = null
-        runCatching { previewPlayer?.stop() }
-        runCatching { previewPlayer?.release() }
+        val oldPreviewPlayer = previewPlayer
         previewPlayer = null
-        currentPreviewTempFile?.delete()
+        val tempToDelete = currentPreviewTempFile
         currentPreviewTempFile = null
         _isPreviewPlaying.value = false
+        if (!_isRecording.value) {
+            audioFocus.abandonFocus()
+        }
+        releasePlayerOffMain(oldPreviewPlayer, tempToDelete)
     }
 
-    fun cancelRecording() {
+    fun cancelRecording(synchronous: Boolean = false) {
         amplitudeJob?.cancel()
         amplitudeJob = null
-        try {
-            recorder?.stop()
-        } catch (_: Exception) {
-        }
-        try {
-            recorder?.release()
-        } catch (_: Exception) {
-        }
+        val oldRecorder = recorder
         recorder = null
-        outputFile?.delete()
+        val oldFile = outputFile
         outputFile = null
         accumulatedDurationMs = 0L
+        maxDurationReachedFlag = false
+        recordingFinalizing.set(false)
         _isRecording.value = false
         _isPausedRecording.value = false
         _recordingDurationMs.value = 0L
         _liveAmplitudes.value = emptyList()
+        if (player == null && previewPlayer == null) {
+            audioFocus.abandonFocus()
+        }
+        oldRecorder?.setOnInfoListener(null)
+        oldRecorder?.setOnErrorListener(null)
+        if (synchronous) {
+            runCatching { oldRecorder?.stop() }
+            runCatching { oldRecorder?.release() }
+            runCatching { oldFile?.delete() }
+        } else if (oldRecorder != null || oldFile != null) {
+            cleanupScope.launch {
+                runCatching { oldRecorder?.stop() }
+                runCatching { oldRecorder?.release() }
+                runCatching { oldFile?.delete() }
+            }
+        }
     }
 
     fun togglePlayback(
@@ -578,6 +684,9 @@ class VoiceNoteManager(
                     setOnCompletionListener {
                         stopPlayback()
                     }
+                    audioFocus.requestFocus(WesalAudioFocusController.Usage.VOICE_PLAYBACK) {
+                        pausePlaybackForAudioFocus()
+                    }
                     start()
                 }
                 player = mp
@@ -613,26 +722,41 @@ class VoiceNoteManager(
                         val nowElapsed = SystemClock.elapsedRealtime()
                         val scrubbingThis = activeScrubMessageId == messageId
                         val settlingSeek = nowElapsed < seekSettlingUntilElapsedMs
+                        var isPlayingNow = false
                         if (!scrubbingThis && !settlingSeek) {
-                            if (mp.isPlaying) {
-                                val total = mp.duration.coerceAtLeast(1)
-                                val pos = mp.currentPosition.coerceAtLeast(0)
+                            val snapshot = withContext(Dispatchers.Default) {
+                                if (player !== mp) null else runCatching {
+                                    Triple(mp.isPlaying, mp.currentPosition.coerceAtLeast(0), mp.duration.coerceAtLeast(1))
+                                }.getOrNull()
+                            } ?: break
+                            val (playing, pos, total) = snapshot
+                            isPlayingNow = playing
+                            if (playing) {
                                 val frac = (pos.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                                _playbackState.value = _playbackState.value.copy(
-                                    isPlaying = true,
-                                    progress = frac,
-                                    positionMs = pos.toLong(),
-                                    durationMs = total.toLong(),
-                                    isLoading = false,
-                                )
+                                val current = _playbackState.value
+                                if (!current.isPlaying ||
+                                    current.isLoading ||
+                                    kotlin.math.abs(frac - current.progress) >= 0.004f ||
+                                    pos.toLong() != current.positionMs
+                                ) {
+                                    _playbackState.value = current.copy(
+                                        isPlaying = true,
+                                        progress = frac,
+                                        positionMs = pos.toLong(),
+                                        durationMs = total.toLong(),
+                                        isLoading = false,
+                                    )
+                                }
                             } else if (_playbackState.value.isPlaying || _playbackState.value.isLoading) {
                                 _playbackState.value = _playbackState.value.copy(
                                     isPlaying = false,
                                     isLoading = false,
                                 )
                             }
+                        } else {
+                            isPlayingNow = _playbackState.value.isPlaying
                         }
-                        delay(if (mp.isPlaying) 50L else 140L)
+                        delay(if (isPlayingNow) 150L else 250L)
                     }
                 }
             } catch (e: CancellationException) {
@@ -706,8 +830,8 @@ class VoiceNoteManager(
             }
         }
 
-        val cacheDir = File(context.cacheDir, "voice_cache").apply { mkdirs() }
-        pruneOldVoiceCache(cacheDir)
+        val cacheDir = WesalStoragePaths.voiceCacheDir(context)
+        WesalStoragePaths.capDirectoryFileCount(cacheDir)
         val safeKey = messageId.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank {
             "${(mediaUrl ?: storagePath ?: base64).hashCode()}"
         }
@@ -734,24 +858,58 @@ class VoiceNoteManager(
         }
 
         if (!base64.isNullOrBlank()) {
-            val b64Attempt = runCatching {
-                val bytes = Base64.decode(base64, Base64.DEFAULT)
-                if (bytes.isEmpty()) return@runCatching null
-                cached.writeBytes(bytes)
-                cached
+            streamDecodeBase64ToFile(base64, cached).getOrNull()?.let { file ->
+                return@withContext file to null
             }
-            b64Attempt.getOrNull()?.let { return@withContext it to null }
         }
         null to (lastError ?: "تعذر العثور على الملف الصوتي")
     }
 
-    private fun pruneOldVoiceCache(cacheDir: File) {
-        val files = cacheDir.listFiles()?.filter { it.isFile } ?: return
-        if (files.size <= 40) return
-        files.sortedBy { it.lastModified() }.take(files.size - 30).forEach { runCatching { it.delete() } }
+    internal fun streamDecodeBase64ToFile(base64: String, destFile: File): Result<File> {
+        val clean = base64.trim()
+        if (clean.isEmpty()) {
+            return Result.failure(IllegalArgumentException("بيانات الصوت فارغة"))
+        }
+        return runCatching {
+            val bytesResult = MediaCompressor.writeStreamAtomicallyToFile(destFile) { out ->
+                val rawStream = ByteArrayInputStream(clean.toByteArray(Charsets.US_ASCII))
+                Base64InputStream(rawStream, Base64.DEFAULT).use { decodedStream ->
+                    val written = streamCopyBounded(decodedStream, out, MAX_VOICE_BYTES)
+                    if (written <= 0L) {
+                        throw IllegalArgumentException("تعذر فك تشفير المقطع الصوتي")
+                    }
+                }
+            }.getOrThrow()
+            bytesResult
+        }
     }
 
-    private fun toggleActivePauseResume() {
+    private fun streamCopyBounded(input: InputStream, output: java.io.OutputStream, maxBytes: Long): Long {
+        val buffer = ByteArray(16 * 1024)
+        var total = 0L
+        var zeroReadCount = 0
+        while (true) {
+            val read = input.read(buffer)
+            if (read == -1) break
+            if (read == 0) {
+                zeroReadCount++
+                if (zeroReadCount > 32) {
+                    throw java.io.IOException("Voice decode stream stalled returning 0 bytes")
+                }
+                continue
+            }
+            zeroReadCount = 0
+            total += read
+            if (total > maxBytes) {
+                throw IllegalArgumentException("حجم التسجيل الصوتي يتجاوز الحد المسموح")
+            }
+            output.write(buffer, 0, read)
+        }
+        output.flush()
+        return total
+    }
+
+    private fun pausePlaybackForAudioFocus() {
         val activePlayer = player ?: return
         val current = _playbackState.value
         if (current.isPlaying) {
@@ -759,7 +917,23 @@ class VoiceNoteManager(
             val paused = current.copy(isPlaying = false)
             _playbackState.value = paused
             updatePlaybackNotification(paused)
+        }
+        audioFocus.abandonFocus()
+    }
+
+    private fun toggleActivePauseResume() {
+        val activePlayer = player ?: return
+        val current = _playbackState.value
+        if (current.isPlaying) {
+            runCatching { activePlayer.pause() }
+            audioFocus.abandonFocus()
+            val paused = current.copy(isPlaying = false)
+            _playbackState.value = paused
+            updatePlaybackNotification(paused)
         } else {
+            audioFocus.requestFocus(WesalAudioFocusController.Usage.VOICE_PLAYBACK) {
+                pausePlaybackForAudioFocus()
+            }
             runCatching {
                 if (current.speed != 1.0f) {
                     activePlayer.playbackParams = PlaybackParams().setSpeed(current.speed)
@@ -869,7 +1043,7 @@ class VoiceNoteManager(
         storagePath: String? = null,
         chatId: String? = null,
     ): Result<VoiceExportResult> {
-        val bytes = resolveAudioBytes(
+        val audioFile = resolveAudioFile(
             messageId = messageId,
             mediaUrl = mediaUrl,
             base64 = base64,
@@ -877,18 +1051,34 @@ class VoiceNoteManager(
             chatId = chatId,
         ) ?: return Result.failure(IllegalStateException("تعذر تنزيل المقطع الصوتي للحفظ"))
         return withContext(Dispatchers.IO) {
-            writeAudioBytesToDevice(bytes, fileNameHint)
+            writeAudioStreamToDevice(fileNameHint) { out ->
+                FileInputStream(audioFile).use { input ->
+                    MediaCompressor.streamCopyWithCancellation(input, out, bufferSize = 16 * 1024)
+                }
+            }
         }
     }
 
     fun exportVoiceNoteToDevice(base64: String, fileNameHint: String): Result<VoiceExportResult> {
-        return runCatching {
-            val bytes = Base64.decode(base64, Base64.DEFAULT)
-            writeAudioBytesToDevice(bytes, fileNameHint).getOrThrow()
+        val clean = base64.trim()
+        if (clean.isEmpty()) {
+            return Result.failure(IllegalArgumentException("بيانات الصوت فارغة"))
+        }
+        return writeAudioStreamToDevice(fileNameHint) { out ->
+            val rawStream = ByteArrayInputStream(clean.toByteArray(Charsets.US_ASCII))
+            Base64InputStream(rawStream, Base64.DEFAULT).use { decodedStream ->
+                val written = streamCopyBounded(decodedStream, out, MAX_VOICE_BYTES)
+                if (written <= 0L) {
+                    throw IllegalArgumentException("تعذر فك تشفير المقطع الصوتي")
+                }
+            }
         }
     }
 
-    private fun writeAudioBytesToDevice(bytes: ByteArray, fileNameHint: String): Result<VoiceExportResult> {
+    private fun writeAudioStreamToDevice(
+        fileNameHint: String,
+        writeTo: (java.io.OutputStream) -> Unit,
+    ): Result<VoiceExportResult> {
         return runCatching {
             val safeName = fileNameHint
                 .replace(Regex("[^a-zA-Z0-9_-]"), "_")
@@ -906,8 +1096,10 @@ class VoiceNoteManager(
                 val itemUri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
                     ?: throw IllegalStateException("تعذر إنشاء ملف الصوت")
                 try {
-                    resolver.openOutputStream(itemUri)?.use { it.write(bytes) }
-                        ?: throw IllegalStateException("تعذر الكتابة إلى وحدة التخزين")
+                    resolver.openOutputStream(itemUri)?.use { out ->
+                        writeTo(out)
+                        out.flush()
+                    } ?: throw IllegalStateException("تعذر الكتابة إلى وحدة التخزين")
                     values.clear()
                     values.put(MediaStore.Audio.Media.IS_PENDING, 0)
                     resolver.update(itemUri, values, null, null)
@@ -917,9 +1109,9 @@ class VoiceNoteManager(
                     throw e
                 }
             } else {
-                val dir = File(context.cacheDir, "shared_files").apply { mkdirs() }
+                val dir = WesalStoragePaths.sharedFilesDir(context)
                 val out = File(dir, safeName)
-                out.writeBytes(bytes)
+                MediaCompressor.writeStreamAtomicallyToFile(out, writeTo).getOrThrow()
                 val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", out)
                 VoiceExportResult.ShareReady(uri, safeName)
             }
@@ -1005,18 +1197,35 @@ class VoiceNoteManager(
         downloadJob = null
         playbackJob?.cancel()
         playbackJob = null
-        try {
-            player?.stop()
-        } catch (_: Exception) {
-        }
-        try {
-            player?.release()
-        } catch (_: Exception) {
-        }
+        val oldPlayer = player
         player = null
         val keepSpeed = _playbackState.value.speed
         _playbackState.value = PlaybackState(speed = keepSpeed)
         WesalNotificationHelper.dismissVoicePlaybackNotification(context.applicationContext)
+        if (!_isRecording.value) {
+            audioFocus.abandonFocus()
+        }
+        releasePlayerOffMain(oldPlayer, null)
+    }
+
+    private fun releasePlayerOffMain(oldPlayer: MediaPlayer?, fileToDelete: File?) {
+        oldPlayer?.setOnCompletionListener(null)
+        oldPlayer?.setOnErrorListener(null)
+        oldPlayer?.setOnSeekCompleteListener(null)
+        if (oldPlayer != null || fileToDelete != null) {
+            cleanupScope.launch {
+                runCatching { oldPlayer?.stop() }
+                runCatching { oldPlayer?.release() }
+                runCatching { fileToDelete?.delete() }
+            }
+        }
+    }
+
+    private fun deleteFileOffMain(file: File?) {
+        if (file == null) return
+        cleanupScope.launch {
+            runCatching { file.delete() }
+        }
     }
 
     fun release() {

@@ -9,10 +9,10 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import com.example.data.ai.ensureAppCheckConfigured
 import com.example.data.firestore.FirestoreProvider
 import com.example.data.model.ScheduledMessage
 import com.example.data.preferences.ThemePreferencesRepository
-import com.example.data.repository.ChatRepository
 import com.example.lifecycle.ErrorDomain
 import com.example.lifecycle.WesalCrashlytics
 import com.google.firebase.Firebase
@@ -26,6 +26,7 @@ class ScheduledMessageWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
+        ensureAppCheckConfigured(applicationContext)
         val uid = Firebase.auth.currentUser?.uid ?: return Result.success()
         val expectedUid = inputData.getString(KEY_EXPECTED_UID)?.takeIf { it.isNotBlank() }
             ?: return Result.success()

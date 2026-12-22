@@ -96,6 +96,91 @@ export function isValidId(id: string): boolean {
   return /^[a-zA-Z0-9_-]{1,128}$/.test(id);
 }
 
+const SAFE_STORAGE_FILENAME_REGEX = /^[a-zA-Z0-9._-]{1,128}$/;
+
+const ALLOWED_VOICE_MIME_TYPES = new Set([
+  "audio/mp4",
+  "audio/m4a",
+  "audio/x-m4a",
+  "audio/aac",
+  "audio/mpeg",
+  "audio/ogg",
+  "audio/webm",
+  "audio/wav",
+  "audio/3gpp",
+]);
+
+const ALLOWED_AVATAR_EXTENSIONS = new Set([
+  "jpg",
+  "jpeg",
+  "png",
+  "webp",
+  "heic",
+  "heif",
+]);
+
+const ALLOWED_AVATAR_MIME_TYPES = new Set([
+  "image/jpeg",
+  "image/jpg",
+  "image/png",
+  "image/webp",
+  "image/heic",
+  "image/heif",
+]);
+
+const ALLOWED_STATUS_IMAGE_EXTENSIONS = ALLOWED_AVATAR_EXTENSIONS;
+const ALLOWED_STATUS_VIDEO_EXTENSIONS = new Set([
+  "mp4",
+  "mov",
+  "m4v",
+  "3gp",
+  "mkv",
+  "webm",
+]);
+
+const ALLOWED_CHAT_IMAGE_MIME_TYPES = new Set([
+  "image/jpeg",
+  "image/jpg",
+  "image/png",
+  "image/webp",
+  "image/heic",
+  "image/heif",
+  "image/gif",
+]);
+
+const ALLOWED_CHAT_VIDEO_MIME_TYPES = new Set([
+  "video/mp4",
+  "video/x-m4v",
+  "video/quicktime",
+  "video/3gpp",
+  "video/webm",
+  "video/x-matroska",
+  "video/mpeg",
+]);
+
+const BLOCKED_EXECUTABLE_OR_ACTIVE_WEB_MIMES = new Set([
+  "image/svg+xml",
+  "text/html",
+  "application/xhtml+xml",
+  "text/javascript",
+  "application/javascript",
+  "application/x-javascript",
+  "application/x-msdownload",
+  "application/x-dosexec",
+  "application/vnd.microsoft.portable-executable",
+  "application/x-executable",
+  "application/x-sh",
+  "application/vnd.android.package-archive",
+]);
+
+function normalizeMimeBase(rawContentType: string | undefined): string {
+  return (rawContentType ?? "").split(";")[0].trim().toLowerCase();
+}
+
+function isSafeStorageFileName(fileName: string): boolean {
+  return SAFE_STORAGE_FILENAME_REGEX.test(fileName) && !fileName.startsWith(".") && !fileName.endsWith(".");
+}
+
 export function parseStoragePath(rawPath: string): { cleanPath: string; target: PathTarget } | null {
   const clean = rawPath.trim().replace(/^\/+/, "");
   if (!clean || clean.length > 300 || clean.includes("..") || clean.includes("\\") || clean.includes("?") || clean.includes("#")) {
@@ -117,7 +202,13 @@ export function parseStoragePath(rawPath: string): { cleanPath: string; target: 
   }
 
   // chat_media/{chatId}/{messageId}/{fileName}
-  if (parts.length === 4 && parts[0] === "chat_media" && isValidId(parts[1]) && isValidId(parts[2])) {
+  if (
+    parts.length === 4 &&
+    parts[0] === "chat_media" &&
+    isValidId(parts[1]) &&
+    isValidId(parts[2]) &&
+    isSafeStorageFileName(parts[3])
+  ) {
     return {
       cleanPath: clean,
       target: { kind: "chat_media", bucket: "wesal-chat-media", chatId: parts[1], messageId: parts[2] },
@@ -125,7 +216,13 @@ export function parseStoragePath(rawPath: string): { cleanPath: string; target: 
   }
 
   // chats/{chatId}/{ownerUid}/{fileName}
-  if (parts.length === 4 && parts[0] === "chats" && isValidId(parts[1]) && isValidId(parts[2])) {
+  if (
+    parts.length === 4 &&
+    parts[0] === "chats" &&
+    isValidId(parts[1]) &&
+    isValidId(parts[2]) &&
+    isSafeStorageFileName(parts[3])
+  ) {
     return {
       cleanPath: clean,
       target: {
@@ -144,7 +241,10 @@ export function parseStoragePath(rawPath: string): { cleanPath: string; target: 
     if (dotIdx <= 0) return null;
     const statusId = parts[3].slice(0, dotIdx);
     const ext = parts[3].slice(dotIdx + 1).toLowerCase();
-    if (!isValidId(statusId) || !["jpg", "jpeg", "png", "webp", "heic", "heif", "mp4", "mov", "m4v", "3gp", "mkv", "webm"].includes(ext)) {
+    if (
+      !isValidId(statusId) ||
+      (!ALLOWED_STATUS_IMAGE_EXTENSIONS.has(ext) && !ALLOWED_STATUS_VIDEO_EXTENSIONS.has(ext))
+    ) {
       return null;
     }
     return {
@@ -154,7 +254,13 @@ export function parseStoragePath(rawPath: string): { cleanPath: string; target: 
   }
 
   // avatars/{ownerUid}/{fileName}
-  if (parts.length === 3 && parts[0] === "avatars" && isValidId(parts[1])) {
+  if (parts.length === 3 && parts[0] === "avatars" && isValidId(parts[1]) && isSafeStorageFileName(parts[2])) {
+    const dotIdx = parts[2].lastIndexOf(".");
+    if (dotIdx <= 0) return null;
+    const ext = parts[2].slice(dotIdx + 1).toLowerCase();
+    if (!ALLOWED_AVATAR_EXTENSIONS.has(ext)) {
+      return null;
+    }
     return {
       cleanPath: clean,
       target: { kind: "avatar", bucket: "wesal-avatars", ownerUid: parts[1] },
@@ -284,7 +390,7 @@ export async function authorizeRequest(
     });
   const nowMs = deps.nowMs ?? (() => Date.now());
   const sizeBytes = Number(reqBody.fileSizeBytes ?? 0);
-  const contentType = (reqBody.contentType ?? "").toLowerCase();
+  const contentType = normalizeMimeBase(reqBody.contentType);
 
   if (target.kind === "voice" || target.kind === "chat_media" || target.kind === "chat_file") {
     const chatRes = await fetchDoc(`chats/${target.chatId}`, firebaseToken);
@@ -498,7 +604,7 @@ export async function authorizeRequest(
         if (!Number.isFinite(sizeBytes) || sizeBytes <= 0 || sizeBytes > MAX_VOICE_BYTES) {
           return { ok: false, status: 400, message: "Voice note exceeds 10 MB limit" };
         }
-        if (contentType && !contentType.startsWith("audio/")) {
+        if (!ALLOWED_VOICE_MIME_TYPES.has(contentType)) {
           return { ok: false, status: 400, message: "Invalid audio MIME type" };
         }
         if (reqBody.durationMs !== undefined && Number(reqBody.durationMs) > MAX_VOICE_DURATION_MS) {
@@ -507,6 +613,19 @@ export async function authorizeRequest(
       } else {
         if (!Number.isFinite(sizeBytes) || sizeBytes <= 0 || sizeBytes > MAX_CHAT_MEDIA_BYTES) {
           return { ok: false, status: 400, message: "Media exceeds 30 MB limit" };
+        }
+        if (!contentType) {
+          return { ok: false, status: 400, message: "Missing contentType for upload" };
+        }
+        if (BLOCKED_EXECUTABLE_OR_ACTIVE_WEB_MIMES.has(contentType)) {
+          return { ok: false, status: 415, message: "Blocked unsafe MIME type" };
+        }
+        if (
+          target.kind === "chat_media" &&
+          !ALLOWED_CHAT_IMAGE_MIME_TYPES.has(contentType) &&
+          !ALLOWED_CHAT_VIDEO_MIME_TYPES.has(contentType)
+        ) {
+          return { ok: false, status: 415, message: "Unsupported chat media MIME type" };
         }
       }
       return { ok: true };
@@ -627,8 +746,19 @@ export async function authorizeRequest(
         if (!Number.isFinite(sizeBytes) || sizeBytes <= 0 || sizeBytes > MAX_CHAT_MEDIA_BYTES) {
           return { ok: false, status: 400, message: "Status media exceeds 30 MB limit" };
         }
-        if (contentType && !contentType.startsWith("image/") && !contentType.startsWith("video/")) {
-          return { ok: false, status: 400, message: "Unsupported status media MIME type" };
+        const statusExt = cleanPath.slice(cleanPath.lastIndexOf(".") + 1).toLowerCase();
+        const expectsImage = ALLOWED_STATUS_IMAGE_EXTENSIONS.has(statusExt);
+        const expectsVideo = ALLOWED_STATUS_VIDEO_EXTENSIONS.has(statusExt);
+        const isAllowedImageMime = ALLOWED_AVATAR_MIME_TYPES.has(contentType);
+        const isAllowedVideoMime = ALLOWED_CHAT_VIDEO_MIME_TYPES.has(contentType);
+        if (
+          !contentType ||
+          BLOCKED_EXECUTABLE_OR_ACTIVE_WEB_MIMES.has(contentType) ||
+          (expectsImage && !isAllowedImageMime) ||
+          (expectsVideo && !isAllowedVideoMime) ||
+          (!expectsImage && !expectsVideo)
+        ) {
+          return { ok: false, status: 415, message: "Unsupported or mismatched status media MIME type" };
         }
       }
       return { ok: true };
@@ -682,13 +812,25 @@ export async function authorizeRequest(
       if (!Number.isFinite(sizeBytes) || sizeBytes <= 0 || sizeBytes > MAX_AVATAR_BYTES) {
         return { ok: false, status: 400, message: "Avatar exceeds 5 MB limit" };
       }
-      if (contentType && !contentType.startsWith("image/")) {
-        return { ok: false, status: 400, message: "Avatar must be an image" };
+      if (!ALLOWED_AVATAR_MIME_TYPES.has(contentType)) {
+        return { ok: false, status: 415, message: "Avatar must be a safe static image" };
       }
     }
     return { ok: true };
   }
 
+  // sign-download for avatar: owner always allowed; other users must respect directory/{ownerUid}.showPhoto
+  if (target.ownerUid === uid) {
+    return { ok: true };
+  }
+  const dirRes = await fetchDoc(`directory/${target.ownerUid}`, firebaseToken);
+  if (dirRes.status !== 200 || !dirRes.doc?.fields) {
+    return { ok: false, status: 403, message: "Unable to verify avatar visibility" };
+  }
+  const showPhoto = getBoolean(dirRes.doc.fields, "showPhoto", true);
+  if (!showPhoto) {
+    return { ok: false, status: 403, message: "Profile photo is hidden by user privacy settings" };
+  }
   return { ok: true };
 }
 
@@ -750,6 +892,9 @@ if (typeof Deno !== "undefined" && typeof Deno.serve === "function") {
   });
   const bucket = parsed.target.bucket;
 
+  const privateAvatarsMode =
+    (Deno.env.get("MEDIA_GATE_PRIVATE_AVATARS") ?? "").trim().toLowerCase() === "true";
+
   if (action === "sign-upload") {
     const { data, error } = await supabaseAdmin.storage
       .from(bucket)
@@ -762,7 +907,7 @@ if (typeof Deno !== "undefined" && typeof Deno.serve === "function") {
     }
 
     let publicUrl: string | null = null;
-    if (bucket === "wesal-avatars") {
+    if (bucket === "wesal-avatars" && !privateAvatarsMode) {
       publicUrl = supabaseAdmin.storage
         .from(bucket)
         .getPublicUrl(parsed.cleanPath).data.publicUrl;
@@ -778,7 +923,7 @@ if (typeof Deno !== "undefined" && typeof Deno.serve === "function") {
   }
 
   if (action === "sign-download") {
-    if (bucket === "wesal-avatars") {
+    if (bucket === "wesal-avatars" && !privateAvatarsMode) {
       const publicUrl = supabaseAdmin.storage
         .from(bucket)
         .getPublicUrl(parsed.cleanPath).data.publicUrl;

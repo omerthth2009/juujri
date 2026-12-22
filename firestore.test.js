@@ -60,12 +60,20 @@ test("Unique username reservation, case-insensitive uniqueness, no enumeration, 
   const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
   const past = new Date(Date.now() - 2000);
 
-  // Invalid usernames (too short <3, digits-only, invalid char, uppercase doc key) must fail
+  // Invalid usernames (too short <4, digits-only, invalid char, uppercase doc key) must fail
   await assertFails(
     aliceDb.collection("usernames").doc("ab").set({
       uid: ALICE_UID,
       username: "ab",
       normalizedUsername: "ab",
+      createdAt: past,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("usernames").doc("ali").set({
+      uid: CHARLIE_UID,
+      username: "Ali",
+      normalizedUsername: "ali",
       createdAt: past,
     })
   );
@@ -86,15 +94,27 @@ test("Unique username reservation, case-insensitive uniqueness, no enumeration, 
     })
   );
 
-  // Valid 3-character username (@ali) succeeds for Charlie
+  // Valid 4-character username (@alix) succeeds for Charlie
   await assertSucceeds(
-    charlieDb.collection("usernames").doc("ali").set({
+    charlieDb.collection("usernames").doc("alix").set({
+      uid: CHARLIE_UID,
+      username: "Alix",
+      normalizedUsername: "alix",
+      createdAt: past,
+    })
+  );
+  await assertSucceeds(charlieDb.collection("usernames").doc("alix").delete());
+
+  // Legacy 3-character username remains readable and deletable by its owner without silent mutation
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("usernames").doc("ali").set({
       uid: CHARLIE_UID,
       username: "Ali",
       normalizedUsername: "ali",
       createdAt: past,
-    })
-  );
+    });
+  });
+  await assertSucceeds(charlieDb.collection("usernames").doc("ali").get());
   await assertSucceeds(charlieDb.collection("usernames").doc("ali").delete());
 
   // Alice atomically claims @Ahmed_Iraq + users/{alice} + directory/{alice}
@@ -3694,4 +3714,150 @@ test("Group memberPermissions.addMembers allows append-only member addition and 
   await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("contacts").get());
 });
 
+test("Batch 7 (C-05, C-12, C-13): Enforce channel/group posting rules, activity own-UID RSVP/task mutations, and group/direct call state locks", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const past = new Date(Date.now() - 3000);
 
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminDb = ctx.firestore();
+    await adminDb.collection("chats").doc("chan_admin_only").set({
+      type: "CHANNEL",
+      title: "قناة الإدارة",
+      participantIds: [ALICE_UID, BOB_UID],
+      participantNames: { [ALICE_UID]: "أحمد", [BOB_UID]: "باسم" },
+      adminIds: [ALICE_UID],
+      publicChannel: true,
+      lastMessageText: "",
+      lastMessageType: "SYSTEM",
+      lastMessageSenderId: ALICE_UID,
+      lastMessageAt: past,
+      unreadCounts: { [ALICE_UID]: 0, [BOB_UID]: 0 },
+      createdAt: past,
+      updatedAt: past,
+    });
+    await adminDb.collection("chats").doc("grp_muted_members").set({
+      type: "GROUP",
+      title: "مجموعة للمشرفين",
+      participantIds: [ALICE_UID, BOB_UID],
+      participantNames: { [ALICE_UID]: "أحمد", [BOB_UID]: "باسم" },
+      adminIds: [ALICE_UID],
+      memberPermissions: { sendMessages: false, createPolls: false, addMembers: false },
+      lastMessageText: "",
+      lastMessageType: "SYSTEM",
+      lastMessageSenderId: ALICE_UID,
+      lastMessageAt: past,
+      unreadCounts: { [ALICE_UID]: 0, [BOB_UID]: 0 },
+      createdAt: past,
+      updatedAt: past,
+    });
+    await adminDb.collection("chats").doc("grp_muted_members").collection("activities").doc("act_lock_1").set({
+      chatId: "grp_muted_members",
+      creatorId: ALICE_UID,
+      creatorName: "أحمد",
+      participantIds: [ALICE_UID, BOB_UID],
+      type: "EVENT",
+      title: "اجتماع",
+      rsvps: { [ALICE_UID]: "GOING" },
+      completedBy: [ALICE_UID],
+      completed: false,
+      createdAt: past,
+    });
+    await adminDb.collection("calls").doc("grp_call_lock").set({
+      callerId: ALICE_UID,
+      callerName: "أحمد",
+      calleeId: "grp_muted_members",
+      calleeName: "مجموعة للمشرفين",
+      participantIds: [ALICE_UID, BOB_UID, CHARLIE_UID],
+      activeParticipantIds: [ALICE_UID, BOB_UID],
+      groupCall: true,
+      callType: "AUDIO",
+      status: "ACTIVE",
+      durationSeconds: 0,
+      createdAt: past,
+      updatedAt: past,
+    });
+  });
+
+  // C-05: Non-admin subscriber Bob cannot post or pin in CHANNEL, or post in muted GROUP
+  await assertFails(
+    bobDb.collection("chats").doc("chan_admin_only").collection("messages").doc("m_sub_post").set({
+      chatId: "chan_admin_only",
+      senderId: BOB_UID,
+      senderName: "باسم",
+      participantIds: [ALICE_UID, BOB_UID],
+      type: "TEXT",
+      text: "رسالة غير مصرح بها",
+      readBy: [BOB_UID],
+      deleted: false,
+      createdAt: past,
+    })
+  );
+  await assertFails(
+    bobDb.collection("chats").doc("chan_admin_only").update({
+      pinnedMessageId: "m1",
+      pinnedMessagePreview: "تثبيت",
+      updatedAt: new Date(),
+    })
+  );
+  await assertFails(
+    bobDb.collection("chats").doc("grp_muted_members").collection("messages").doc("m_muted_post").set({
+      chatId: "grp_muted_members",
+      senderId: BOB_UID,
+      senderName: "باسم",
+      participantIds: [ALICE_UID, BOB_UID],
+      type: "TEXT",
+      text: "رسالة غير مصرح بها",
+      readBy: [BOB_UID],
+      deleted: false,
+      createdAt: past,
+    })
+  );
+
+  // Admin Alice CAN post in channel and muted group, and Bob can still reset own unreadCounts.<BOB_UID>
+  await assertSucceeds(
+    bobDb.collection("chats").doc("chan_admin_only").update({
+      [`unreadCounts.${BOB_UID}`]: 0,
+      updatedAt: new Date(),
+    })
+  );
+
+  // C-12: Bob cannot overwrite Alice's RSVP or completedBy entry in activities
+  await assertFails(
+    bobDb.collection("chats").doc("grp_muted_members").collection("activities").doc("act_lock_1").update({
+      rsvps: { [BOB_UID]: "GOING" },
+    })
+  );
+  await assertFails(
+    bobDb.collection("chats").doc("grp_muted_members").collection("activities").doc("act_lock_1").update({
+      completed: true,
+      completedBy: [BOB_UID],
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("chats").doc("grp_muted_members").collection("activities").doc("act_lock_1").update({
+      [`rsvps.${BOB_UID}`]: "MAYBE",
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("chats").doc("grp_muted_members").collection("activities").doc("act_lock_1").update({
+      completed: true,
+      completedBy: [ALICE_UID, BOB_UID],
+    })
+  );
+
+  // C-13: Non-caller Bob cannot unilaterally kill an active group call while Alice remains active
+  await assertFails(
+    bobDb.collection("calls").doc("grp_call_lock").update({
+      status: "ENDED",
+      updatedAt: new Date(),
+    })
+  );
+  // Bob CAN leave while keeping the group call ACTIVE for Alice
+  await assertSucceeds(
+    bobDb.collection("calls").doc("grp_call_lock").update({
+      activeParticipantIds: [ALICE_UID],
+      updatedAt: new Date(),
+    })
+  );
+});

@@ -114,6 +114,7 @@ import com.example.ui.auth.UsernameAvailabilityFeedback
 import com.example.ui.components.AppearanceSettingsCard
 import com.example.ui.components.AvatarFramePreviewCircle
 import com.example.ui.components.FullscreenAvatarViewerDialog
+import com.example.ui.components.QuickDarkModeToggleButton
 import com.example.ui.components.WesalAlertDialog
 import com.example.ui.components.WesalAvatar
 import com.example.ui.components.WesalDestructiveButton
@@ -169,6 +170,8 @@ fun SettingsTabScreen(
     val accentPalette by viewModel.accentPalette.collectAsStateWithLifecycle()
     val bubbleStyle by viewModel.bubbleStyle.collectAsStateWithLifecycle()
     val fontScale by viewModel.fontScale.collectAsStateWithLifecycle()
+    val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
+    val appLanguage by viewModel.appLanguage.collectAsStateWithLifecycle()
     val aiFeaturesOptIn by viewModel.aiFeaturesOptIn.collectAsStateWithLifecycle()
     val notificationsEnabled by viewModel.notificationsEnabled.collectAsStateWithLifecycle()
     val inAppSoundsEnabled by viewModel.inAppSoundsEnabled.collectAsStateWithLifecycle()
@@ -193,6 +196,13 @@ fun SettingsTabScreen(
         WesalSectionTopBar(
             title = stringResource(id = R.string.tab_settings),
             onBack = onBack,
+            actions = {
+                QuickDarkModeToggleButton(
+                    isDark = tokens.isDark,
+                    onToggle = { viewModel.toggleDarkLightMode(tokens.isDark) },
+                    testTag = "settings_quick_dark_toggle",
+                )
+            },
         )
 
         Box(
@@ -629,8 +639,13 @@ fun SettingsTabScreen(
                 WesalListDivider(startIndent = 52.dp, endIndent = 16.dp)
                 SettingsListRow(
                     icon = Icons.Rounded.Info,
-                    title = "حول التطبيق واللغة",
-                    subtitle = "وصال الإصدار 2.0 • العربية (RTL)",
+                    title = stringResource(id = R.string.language_and_about_title),
+                    subtitle = if (appLanguage == com.example.data.preferences.AppLanguage.ARABIC) {
+                        "وصال 2.0 • العربية (RTL)"
+                    } else {
+                        "Wesal 2.0 • English (LTR)"
+                    },
+                    modifier = Modifier.testTag("settings_language_about_row"),
                     onClick = onOpenAboutLanguage,
                 )
                 WesalListDivider(startIndent = 52.dp, endIndent = 16.dp)
@@ -846,6 +861,8 @@ fun SettingsTabScreen(
             accentPalette = accentPalette,
             bubbleStyle = bubbleStyle,
             fontScale = fontScale,
+            themeMode = themeMode,
+            onSelectThemeMode = viewModel::setThemeMode,
             onSelectWallpaper = viewModel::setWallpaperPreset,
             onSelectAccent = viewModel::setAccentPalette,
             onSelectBubbleStyle = viewModel::setBubbleStyle,

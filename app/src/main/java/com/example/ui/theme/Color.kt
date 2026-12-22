@@ -33,16 +33,16 @@ val EmeraldJadeBright = Color(0xFF5692FA)        // Subtle gradient end / shimme
 val EmeraldJadeSoft = Color(0xFF192948)          // Selected chip & tonal container fill
 val EmeraldJadeOnSoft = Color(0xFFD6E6FF)        // Ink inside tonal container
 
-// Light Surface Ladder (Signature Cool Gray + Subtle Light Blue on Frosted White Glass)
-val AlabasterCanvasBase = Color(0xFFF2F5FA)      // Crisp airy cool-gray base with subtle sky hint
+// Light Surface Ladder (Signature Cool Mist + Azure Glass on Crisp White Cards)
+val AlabasterCanvasBase = Color(0xFFE7EEF8)      // Crisp cool-mist slate canvas so white glass cards pop
 val AlabasterSurfaceBase = Color(0xFAFFFFFF)     // Crisp frosted white-glass header & floating dock
-val AlabasterSurfaceGrouped = Color(0xFFF9FBFE)  // Soft luminous white-gray glass panels
+val AlabasterSurfaceGrouped = Color(0xFFFCFDFF)  // Luminous white glass panels over cool-mist canvas
 val AlabasterSurfaceElevated = Color(0xFFFFFFFF) // Elevated popovers & sheets
-val AlabasterSurfaceInput = Color(0xFFE9EFF7)    // Cool silver-blue search & composer pills
+val AlabasterSurfaceInput = Color(0xFFE3EBF6)    // Cool silver-blue search & composer pills
 
-val AlabasterBorderHairline = Color(0xFFD3DFEE)  // Crisp silver-blue glass rim border
-val AlabasterBorderSubtle = Color(0xFFE2EAF4)
-val AlabasterShadowAmbient = Color(0x181E3A5F)   // Cool slate-blue soft ambient shadow
+val AlabasterBorderHairline = Color(0xFFC8D7EA)  // Crisp silver-blue glass rim border
+val AlabasterBorderSubtle = Color(0xFFDCE6F4)
+val AlabasterShadowAmbient = Color(0x1E1E3A5F)   // Cool slate-blue soft ambient shadow
 
 val AlabasterInkPrimary = Color(0xFF0F172A)      // Crisp deep slate-navy (ultra legible)
 val AlabasterInkSecondary = Color(0xFF475569)    // Clean cool slate gray
@@ -62,8 +62,6 @@ val SemanticWarning = Color(0xFFD97706)
 val SemanticError = Color(0xFFE5484D)
 val SemanticInfo = Color(0xFF0EA5E9)
 val ReadCheckTint = Color(0xFF7DD3FC)
-val StatusSeenMuted = Color(0xFF7A879A)
-val ReactionChipBgDark = Color(0xFF1D283E)
 val MediaScrimDark = Color(0xD6080B12)
 
 // Harmonized avatar hues (crisp modern slate/azure/berry palette)

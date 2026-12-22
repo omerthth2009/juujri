@@ -25,6 +25,7 @@ const DEFAULT_TURN_ENDPOINTS = [
 ];
 
 const DEFAULT_ICE_TTL_SECONDS = 3600;
+const UPSTREAM_FETCH_TIMEOUT_MS = 5000;
 
 const FIREBASE_JWKS = createRemoteJWKSet(
   new URL(
@@ -35,7 +36,7 @@ const FIREBASE_JWKS = createRemoteJWKSet(
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers":
-    "authorization, x-client-info, apikey, content-type, x-firebase-auth",
+    "authorization, x-client-info, apikey, content-type, x-firebase-auth, x-idempotency-key",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
@@ -191,6 +192,7 @@ async function fetchFirestoreDocument(
     headers: {
       Authorization: `Bearer ${firebaseIdToken}`,
     },
+    signal: AbortSignal.timeout(UPSTREAM_FETCH_TIMEOUT_MS),
   });
   if (!resp.ok) {
     return { status: resp.status, doc: null };
@@ -210,7 +212,10 @@ async function fetchMeteredDynamicIceServers(
   const endpoint =
     `https://${cleanDomain}/api/v1/turn/credentials?apiKey=${encodeURIComponent(apiKey)}`;
   try {
-    const resp = await fetch(endpoint, { method: "GET" });
+    const resp = await fetch(endpoint, {
+      method: "GET",
+      signal: AbortSignal.timeout(UPSTREAM_FETCH_TIMEOUT_MS),
+    });
     if (!resp.ok) return null;
     const raw = await resp.json();
     if (!Array.isArray(raw)) return null;
@@ -332,10 +337,14 @@ export async function resolveIceServersFromSecrets(
         entry.urls.some((u) => /^turns?:/i.test(u)),
       );
       if (hasTurn) {
+        const requestedTtl = Number.parseInt(getSecret("METERED_ICE_TTL_SECONDS"), 10);
+        const ttlSeconds = Number.isFinite(requestedTtl) && requestedTtl >= 60 && requestedTtl <= 86400
+          ? requestedTtl
+          : DEFAULT_ICE_TTL_SECONDS;
         return {
           configured: true,
           iceServers: [...stunEntries, ...dynamicEntries],
-          ttlSeconds: DEFAULT_ICE_TTL_SECONDS,
+          ttlSeconds,
         };
       }
     }

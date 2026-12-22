@@ -59,12 +59,15 @@ class WesalAdvancedUiAssetsRobolectricTest {
     fun brandDrawablesAndColors_areUnifiedAcrossLauncherMonochromeNotificationAndSplash() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val brandBlue = ContextCompat.getColor(context, R.color.wesal_brand_blue)
-        assertEquals("Canonical brand blue must be #FF3B56BD", 0xFF3B56BD.toInt(), brandBlue)
+        assertEquals("Canonical brand blue must be #FF1A3779", 0xFF1A3779.toInt(), brandBlue)
 
+        assertNotNull(ContextCompat.getDrawable(context, R.drawable.img_launcher_aurora))
         assertNotNull(ContextCompat.getDrawable(context, R.drawable.ic_launcher_foreground))
         assertNotNull(ContextCompat.getDrawable(context, R.drawable.ic_launcher_background))
         assertNotNull(ContextCompat.getDrawable(context, R.drawable.ic_launcher_monochrome))
         assertNotNull(ContextCompat.getDrawable(context, R.drawable.ic_notification_wesal))
+        assertNotNull(ContextCompat.getDrawable(context, R.mipmap.ic_launcher))
+        assertNotNull(ContextCompat.getDrawable(context, R.mipmap.ic_launcher_round))
     }
 
     @Test

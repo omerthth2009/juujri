@@ -7,7 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
-import android.media.ExifInterface
+import androidx.exifinterface.media.ExifInterface
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -23,10 +23,18 @@ import android.util.LruCache
 import androidx.core.content.FileProvider
 import com.example.data.model.StatusItem
 import com.example.data.model.StatusType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
 import java.nio.ByteBuffer
 import kotlin.math.max
 import kotlin.math.min
@@ -520,6 +528,19 @@ object MediaCompressor {
         }.getOrNull()
     }
 
+    fun createPreviewSourceBitmap(
+        sourceBitmap: Bitmap,
+        maxDimensionPx: Int = 960,
+    ): Bitmap {
+        if (sourceBitmap.isRecycled) return sourceBitmap
+        val maxSide = max(sourceBitmap.width, sourceBitmap.height)
+        if (maxSide <= maxDimensionPx || maxDimensionPx <= 0) return sourceBitmap
+        val ratio = maxDimensionPx.toFloat() / maxSide.toFloat()
+        val targetW = max(1, (sourceBitmap.width * ratio).roundToInt())
+        val targetH = max(1, (sourceBitmap.height * ratio).roundToInt())
+        return Bitmap.createScaledBitmap(sourceBitmap, targetW, targetH, true)
+    }
+
     fun cropBitmapForPreview(
         sourceBitmap: Bitmap,
         aspect: StoryCropAspect,
@@ -596,6 +617,132 @@ object MediaCompressor {
         }
     }
 
+    private fun trimVideoUriToMp4(
+        context: Context,
+        uri: Uri,
+        startMs: Long,
+        endMs: Long,
+        outFile: File,
+    ): Result<Unit> {
+        val extractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+        return try {
+            extractor.setDataSource(context, uri, null)
+            val trackCount = extractor.trackCount
+            if (trackCount <= 0) {
+                return Result.failure(IllegalArgumentException("تعذر قراءة مسارات الفيديو لقص المقطع"))
+            }
+            outFile.parentFile?.mkdirs()
+            val tempOut = File(outFile.parentFile, "${outFile.name}.${System.nanoTime()}.trim.tmp")
+            try {
+                muxer = MediaMuxer(tempOut.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                val trackIndexMap = HashMap<Int, Int>()
+                var videoSrcTrack: Int? = null
+                var maxBufferSize = 256 * 1024
+                var rotationDegrees = 0
+                for (i in 0 until trackCount) {
+                    val format = extractor.getTrackFormat(i)
+                    val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
+                    if (mime.startsWith("video/") || mime.startsWith("audio/")) {
+                        extractor.selectTrack(i)
+                        trackIndexMap[i] = muxer.addTrack(format)
+                        if (mime.startsWith("video/") && videoSrcTrack == null) {
+                            videoSrcTrack = i
+                        }
+                        if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                            maxBufferSize = max(maxBufferSize, format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE))
+                        }
+                        if (mime.startsWith("video/") && format.containsKey(MediaFormat.KEY_ROTATION)) {
+                            rotationDegrees = format.getInteger(MediaFormat.KEY_ROTATION)
+                        }
+                    }
+                }
+                if (trackIndexMap.isEmpty()) {
+                    return Result.failure(IllegalArgumentException("لا توجد مسارات فيديو أو صوت صالحة للقص"))
+                }
+                if (rotationDegrees != 0) runCatching { muxer.setOrientationHint(rotationDegrees) }
+                muxer.start()
+
+                val startUs = startMs * 1000L
+                val endUs = endMs * 1000L
+                // Seek to the sync keyframe AT or BEFORE startUs so decoding always starts from a valid IDR frame.
+                extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                val buffer = ByteBuffer.allocate(maxBufferSize)
+                val bufferInfo = MediaCodec.BufferInfo()
+                var basePtsUs: Long? = null
+                var seenVideoSync = (videoSrcTrack == null)
+                var wroteVideoSample = false
+                var wroteAnySample = false
+
+                while (true) {
+                    bufferInfo.offset = 0
+                    val sampleSize = extractor.readSampleData(buffer, 0)
+                    if (sampleSize < 0) break
+                    val sampleTime = extractor.sampleTime
+                    if (endUs > 0L && sampleTime > endUs) break
+                    val srcTrack = extractor.sampleTrackIndex
+                    val dstTrack = trackIndexMap[srcTrack]
+                    val sampleFlags = extractor.sampleFlags
+
+                    if (!seenVideoSync) {
+                        val isSync = (sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0
+                        if (srcTrack == videoSrcTrack && isSync) {
+                            seenVideoSync = true
+                            basePtsUs = sampleTime
+                        } else {
+                            extractor.advance()
+                            continue
+                        }
+                    }
+
+                    if (dstTrack != null) {
+                        val anchorUs = basePtsUs ?: sampleTime.also { basePtsUs = it }
+                        val relPtsUs = sampleTime - anchorUs
+                        if (relPtsUs < 0L) {
+                            // Drop any leading audio/aux frames from earlier than the anchor keyframe.
+                            extractor.advance()
+                            continue
+                        }
+                        bufferInfo.size = sampleSize
+                        bufferInfo.presentationTimeUs = relPtsUs
+                        bufferInfo.flags = mapExtractorFlagsToCodecFlags(sampleFlags)
+                        muxer.writeSampleData(dstTrack, buffer, bufferInfo)
+                        wroteAnySample = true
+                        if (srcTrack == videoSrcTrack) wroteVideoSample = true
+                    }
+                    extractor.advance()
+                }
+
+                muxer.stop()
+                muxer.release()
+                muxer = null
+
+                if (!wroteAnySample || (videoSrcTrack != null && !wroteVideoSample) ||
+                    !tempOut.exists() || tempOut.length() <= 0L
+                ) {
+                    runCatching { tempOut.delete() }
+                    return Result.failure(IllegalArgumentException("تعذر قص المقطع ضمن النطاق الزمني المحدد"))
+                }
+
+                safeReplaceFile(tempOut, outFile).getOrElse { err ->
+                    runCatching { tempOut.delete() }
+                    return Result.failure(err)
+                }
+                Result.success(Unit)
+            } catch (t: Throwable) {
+                runCatching { tempOut.delete() }
+                throw t
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(IllegalArgumentException("تعذر قص الفيديو بالمقطع المحدد: ${e.localizedMessage ?: "خطأ غير متوقع"}", e))
+        } finally {
+            runCatching { muxer?.release() }
+            runCatching { extractor.release() }
+        }
+    }
+
     suspend fun trimVideoToFileWithThumb(
         context: Context,
         uri: Uri,
@@ -606,77 +753,40 @@ object MediaCompressor {
         val totalDuration = readVideoDurationMs(context, uri)
         val safeStart = startMs.coerceAtLeast(0L)
         val safeEnd = if (endMs > safeStart + 400L) endMs else totalDuration
-        val needTrim = totalDuration > 0L && (safeStart > 250L || (safeEnd in 1 until (totalDuration - 250L)))
+        val needTrim = if (totalDuration > 0L) {
+            safeStart > 250L || (safeEnd in 1 until (totalDuration - 250L))
+        } else {
+            safeStart > 250L || safeEnd > 0L
+        }
         val outFile = File(dir, "story_vid_${System.currentTimeMillis()}.mp4")
 
         val prepared = if (!needTrim) {
             copyUriToTempMp4(context, uri, outFile)
         } else {
-            val trimmedOk = runCatching {
-                val extractor = MediaExtractor()
-                var muxer: MediaMuxer? = null
-                try {
-                    extractor.setDataSource(context, uri, null)
-                    val trackCount = extractor.trackCount
-                    if (trackCount <= 0) return@runCatching false
-                    muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-                    val trackIndexMap = HashMap<Int, Int>()
-                    var maxBufferSize = 256 * 1024
-                    var rotationDegrees = 0
-                    for (i in 0 until trackCount) {
-                        val format = extractor.getTrackFormat(i)
-                        val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
-                        if (mime.startsWith("video/") || mime.startsWith("audio/")) {
-                            extractor.selectTrack(i)
-                            trackIndexMap[i] = muxer.addTrack(format)
-                            if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
-                                maxBufferSize = max(maxBufferSize, format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE))
-                            }
-                            if (mime.startsWith("video/") && format.containsKey(MediaFormat.KEY_ROTATION)) {
-                                rotationDegrees = format.getInteger(MediaFormat.KEY_ROTATION)
-                            }
-                        }
-                    }
-                    if (trackIndexMap.isEmpty()) return@runCatching false
-                    if (rotationDegrees != 0) runCatching { muxer.setOrientationHint(rotationDegrees) }
-                    muxer.start()
-                    val startUs = safeStart * 1000L
-                    val endUs = safeEnd * 1000L
-                    extractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
-                    val buffer = ByteBuffer.allocate(maxBufferSize)
-                    val bufferInfo = MediaCodec.BufferInfo()
-                    while (true) {
-                        bufferInfo.offset = 0
-                        bufferInfo.size = extractor.readSampleData(buffer, 0)
-                        if (bufferInfo.size < 0) break
-                        val sampleTime = extractor.sampleTime
-                        if (endUs > 0L && sampleTime > endUs) break
-                        val dstTrack = trackIndexMap[extractor.sampleTrackIndex]
-                        if (dstTrack != null) {
-                            bufferInfo.presentationTimeUs = (sampleTime - startUs).coerceAtLeast(0L)
-                            bufferInfo.flags = mapExtractorFlagsToCodecFlags(extractor.sampleFlags)
-                            muxer.writeSampleData(dstTrack, buffer, bufferInfo)
-                        }
-                        extractor.advance()
-                    }
-                    muxer.stop()
-                    true
-                } finally {
-                    runCatching { muxer?.release() }
-                    runCatching { extractor.release() }
-                }
-            }.getOrDefault(false)
-            if (trimmedOk && outFile.exists() && outFile.length() > 0L) true
-            else copyUriToTempMp4(context, uri, outFile)
+            val trimResult = trimVideoUriToMp4(
+                context = context,
+                uri = uri,
+                startMs = safeStart,
+                endMs = safeEnd,
+                outFile = outFile,
+            )
+            if (trimResult.isFailure) {
+                runCatching { outFile.delete() }
+                return@withContext Result.failure(
+                    trimResult.exceptionOrNull()
+                        ?: IllegalArgumentException("تعذر قص الفيديو بالمقطع المحدد")
+                )
+            }
+            true
         }
 
         if (!prepared || !outFile.exists() || outFile.length() <= 0L) {
-            outFile.delete()
+            runCatching { outFile.delete() }
             return@withContext Result.failure(IllegalArgumentException("تعذر تجهيز ملف الفيديو"))
         }
         val maxStorageVideoBytes = 25L * 1024L * 1024L
         if (outFile.length() > maxStorageVideoBytes) {
-            outFile.delete()
+            runCatching { outFile.delete() }
             return@withContext Result.failure(IllegalArgumentException("الحد الأقصى لحجم فيديو القصة 25 ميجابايت"))
         }
 
@@ -718,7 +828,9 @@ object MediaCompressor {
         if ((sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
             bufferFlags = bufferFlags or MediaCodec.BUFFER_FLAG_KEY_FRAME
         }
-        if ((sampleFlags and MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME) != 0) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            (sampleFlags and MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME) != 0
+        ) {
             bufferFlags = bufferFlags or MediaCodec.BUFFER_FLAG_PARTIAL_FRAME
         }
         return bufferFlags
@@ -727,7 +839,9 @@ object MediaCompressor {
     private fun copyUriToTempMp4(context: Context, uri: Uri, dest: File): Boolean {
         return runCatching {
             context.contentResolver.openInputStream(uri)?.use { input ->
-                dest.outputStream().use { out -> input.copyTo(out) }
+                writeStreamAtomicallyToFile(dest) { out ->
+                    streamCopyWithCancellation(input, out, bufferSize = 32 * 1024)
+                }.getOrThrow()
             } ?: return false
             dest.exists() && dest.length() > 0L
         }.getOrDefault(false)
@@ -754,102 +868,91 @@ object MediaCompressor {
         val totalDuration = readVideoDurationMs(context, uri)
         val safeStart = startMs.coerceAtLeast(0L)
         val safeEnd = if (endMs > safeStart + 400L) endMs else totalDuration
-        val needTrim = totalDuration > 0L && (safeStart > 250L || (safeEnd in 1 until (totalDuration - 250L)))
+        val needTrim = if (totalDuration > 0L) {
+            safeStart > 250L || (safeEnd in 1 until (totalDuration - 250L))
+        } else {
+            safeStart > 250L || safeEnd > 0L
+        }
 
         if (!needTrim) {
             return@withContext encodeVideoToBase64WithThumb(context, uri)
         }
 
         val trimmedFile = File(context.cacheDir, "trim_${System.currentTimeMillis()}.mp4")
-        val extractor = MediaExtractor()
-        var muxer: MediaMuxer? = null
         try {
-            extractor.setDataSource(context, uri, null)
-            val trackCount = extractor.trackCount
-            if (trackCount <= 0) {
-                return@withContext encodeVideoToBase64WithThumb(context, uri)
+            trimVideoUriToMp4(
+                context = context,
+                uri = uri,
+                startMs = safeStart,
+                endMs = safeEnd,
+                outFile = trimmedFile,
+            ).getOrElse { err ->
+                return@withContext Result.failure(err)
             }
-
-            muxer = MediaMuxer(trimmedFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-            val trackIndexMap = HashMap<Int, Int>()
-            var maxBufferSize = 256 * 1024
-            var rotationDegrees = 0
-
-            for (i in 0 until trackCount) {
-                val format = extractor.getTrackFormat(i)
-                val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
-                if (mime.startsWith("video/") || mime.startsWith("audio/")) {
-                    extractor.selectTrack(i)
-                    val dstIndex = muxer.addTrack(format)
-                    trackIndexMap[i] = dstIndex
-                    if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
-                        maxBufferSize = max(maxBufferSize, format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE))
-                    }
-                    if (mime.startsWith("video/") && format.containsKey(MediaFormat.KEY_ROTATION)) {
-                        rotationDegrees = format.getInteger(MediaFormat.KEY_ROTATION)
-                    }
-                }
-            }
-
-            if (trackIndexMap.isEmpty()) {
-                return@withContext Result.failure(IllegalArgumentException("لا توجد مسارات فيديو صالحة في الملف"))
-            }
-
-            if (rotationDegrees != 0) {
-                runCatching { muxer.setOrientationHint(rotationDegrees) }
-            }
-
-            muxer.start()
-            val startUs = safeStart * 1000L
-            val endUs = safeEnd * 1000L
-            extractor.seekTo(startUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
-
-            val buffer = ByteBuffer.allocate(maxBufferSize)
-            val bufferInfo = MediaCodec.BufferInfo()
-
-            while (true) {
-                bufferInfo.offset = 0
-                bufferInfo.size = extractor.readSampleData(buffer, 0)
-                if (bufferInfo.size < 0) break
-
-                val sampleTime = extractor.sampleTime
-                if (endUs > 0L && sampleTime > endUs) break
-
-                val srcTrack = extractor.sampleTrackIndex
-                val dstTrack = trackIndexMap[srcTrack]
-                if (dstTrack != null) {
-                    bufferInfo.presentationTimeUs = (sampleTime - startUs).coerceAtLeast(0L)
-                    bufferInfo.flags = mapExtractorFlagsToCodecFlags(extractor.sampleFlags)
-                    muxer.writeSampleData(dstTrack, buffer, bufferInfo)
-                }
-                extractor.advance()
-            }
-
-            muxer.stop()
-            muxer.release()
-            muxer = null
-
-            val result = encodeVideoToBase64WithThumb(context, Uri.fromFile(trimmedFile))
-            trimmedFile.delete()
-            result
-        } catch (_: Exception) {
-            runCatching { muxer?.release() }
-            trimmedFile.delete()
-            encodeVideoToBase64WithThumb(context, uri)
+            encodeVideoToBase64WithThumb(context, Uri.fromFile(trimmedFile))
         } finally {
-            runCatching { extractor.release() }
+            runCatching { trimmedFile.delete() }
         }
+    }
+
+    internal fun queryUriDeclaredSizeBytes(context: Context, uri: Uri): Long? {
+        if (uri.scheme == "file") {
+            val path = uri.path
+            if (!path.isNullOrBlank()) {
+                val f = File(path)
+                if (f.exists() && f.isFile) return f.length()
+            }
+        }
+        return runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                        if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                            cursor.getLong(sizeIdx).takeIf { it > 0L }
+                        } else {
+                            null
+                        }
+                    } else {
+                        null
+                    }
+                }
+        }.getOrNull()
+    }
+
+    internal fun readStreamBytesWithLimit(input: InputStream, maxBytes: Int): ByteArray? {
+        val out = ByteArrayOutputStream(minOf(maxBytes, 16 * 1024).coerceAtLeast(1024))
+        val buffer = ByteArray(8 * 1024)
+        var total = 0
+        while (true) {
+            val read = input.read(buffer)
+            if (read == -1) break
+            if (read == 0) continue
+            total += read
+            if (total > maxBytes) return null
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray()
     }
 
     suspend fun encodeVideoToBase64WithThumb(context: Context, uri: Uri): Result<EncodedVideo> = withContext(Dispatchers.IO) {
         try {
-            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                ?: return@withContext Result.failure(IllegalArgumentException("تعذر قراءة ملف الفيديو"))
-            if (bytes.size > MAX_FILE_BYTES) {
-                return@withContext Result.failure(
-                    IllegalArgumentException("الحد الأقصى لحجم الفيديو للمزامنة السحابية 400 كيلوبايت — قصّ المقطع لمدة أقصر")
-                )
+            val oversizeMessage = "الحد الأقصى لحجم الفيديو للمزامنة السحابية 400 كيلوبايت — قصّ المقطع لمدة أقصر"
+            val declaredSize = queryUriDeclaredSizeBytes(context, uri)
+            if (declaredSize != null && declaredSize > MAX_FILE_BYTES.toLong()) {
+                return@withContext Result.failure(IllegalArgumentException(oversizeMessage))
             }
+            val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
+                readStreamBytesWithLimit(stream, MAX_FILE_BYTES)
+            } ?: return@withContext Result.failure(
+                IllegalArgumentException(
+                    if (declaredSize != null && declaredSize <= MAX_FILE_BYTES.toLong()) {
+                        "تعذر قراءة ملف الفيديو"
+                    } else {
+                        oversizeMessage
+                    }
+                )
+            )
 
             val retriever = MediaMetadataRetriever()
             var durationMs = 0L
@@ -893,7 +996,7 @@ object MediaCompressor {
             val file = File(dir, "$safeKey.mp4")
             if (!file.exists() || file.length() == 0L) {
                 val bytes = Base64.decode(base64, Base64.DEFAULT)
-                file.writeBytes(bytes)
+                writeStreamAtomicallyToFile(file) { out -> out.write(bytes) }.getOrThrow()
             }
             file
         } catch (_: Exception) {
@@ -925,7 +1028,107 @@ object MediaCompressor {
         ).getOrNull()
     }
 
-    private suspend fun resolveStatusMediaBytes(context: Context, status: StatusItem): ByteArray? {
+    internal sealed interface StatusMediaSource {
+        data class CachedFile(val file: File) : StatusMediaSource
+        data class DecodedBytes(val bytes: ByteArray) : StatusMediaSource
+
+        fun openStream(): InputStream = when (this) {
+            is CachedFile -> FileInputStream(file)
+            is DecodedBytes -> ByteArrayInputStream(bytes)
+        }
+    }
+
+    internal fun streamCopyWithCancellation(
+        input: InputStream,
+        output: OutputStream,
+        bufferSize: Int = 8 * 1024,
+        checkCancellation: () -> Unit = {},
+    ): Long {
+        val buffer = ByteArray(bufferSize.coerceAtLeast(1024))
+        var totalBytes = 0L
+        var zeroReadCount = 0
+        while (true) {
+            checkCancellation()
+            val read = input.read(buffer)
+            if (read == -1) break
+            if (read == 0) {
+                zeroReadCount++
+                if (zeroReadCount > 32) {
+                    throw java.io.IOException("Stream stalled returning 0 bytes")
+                }
+                continue
+            }
+            zeroReadCount = 0
+            output.write(buffer, 0, read)
+            totalBytes += read
+        }
+        output.flush()
+        return totalBytes
+    }
+
+    internal fun safeReplaceFile(tempFile: File, destFile: File): Result<File> {
+        val parent = destFile.parentFile ?: return Result.failure(IllegalArgumentException("مسار الوجهة غير صالح"))
+        if (!parent.exists()) parent.mkdirs()
+        if (!tempFile.exists()) {
+            return Result.failure(IllegalStateException("الملف المؤقت غير موجود"))
+        }
+        if (tempFile.renameTo(destFile)) {
+            return Result.success(destFile)
+        }
+        if (!destFile.exists()) {
+            return try {
+                tempFile.copyTo(destFile, overwrite = false)
+                runCatching { tempFile.delete() }
+                Result.success(destFile)
+            } catch (t: Throwable) {
+                runCatching { if (destFile.exists() && destFile.length() == 0L) destFile.delete() }
+                Result.failure(t)
+            }
+        }
+        val backup = File(parent, "${destFile.name}.${System.nanoTime()}.bak")
+        val movedToBackup = destFile.renameTo(backup)
+        if (!movedToBackup) {
+            return Result.failure(IllegalStateException("تعذر استبدال الملف الحالي دون المخاطرة بفقدانه"))
+        }
+        return try {
+            if (!tempFile.renameTo(destFile)) {
+                tempFile.copyTo(destFile, overwrite = false)
+                runCatching { tempFile.delete() }
+            }
+            runCatching { backup.delete() }
+            Result.success(destFile)
+        } catch (t: Throwable) {
+            // Roll back original file if replacement failed.
+            runCatching { if (!destFile.exists() || destFile.length() == 0L) backup.renameTo(destFile) }
+            Result.failure(t)
+        }
+    }
+
+    internal fun writeStreamAtomicallyToFile(
+        destFile: File,
+        writeTo: (OutputStream) -> Unit,
+    ): Result<File> {
+        val parent = destFile.parentFile ?: return Result.failure(IllegalArgumentException("مسار الوجهة غير صالح"))
+        if (!parent.exists()) parent.mkdirs()
+        val tempFile = File(parent, "${destFile.name}.${System.nanoTime()}.tmp")
+        return try {
+            FileOutputStream(tempFile).use { out ->
+                writeTo(out)
+                out.flush()
+            }
+            safeReplaceFile(tempFile, destFile).also { res ->
+                if (res.isFailure) runCatching { tempFile.delete() }
+            }
+        } catch (ce: CancellationException) {
+            runCatching { tempFile.delete() }
+            throw ce
+        } catch (t: Throwable) {
+            runCatching { tempFile.delete() }
+            Result.failure(t)
+        }
+    }
+
+    private suspend fun resolveStatusMediaSource(context: Context, status: StatusItem): StatusMediaSource? {
         val mediaUrl = status.mediaUrl?.takeIf { it.isNotBlank() }
         val storagePath = status.storagePath?.takeIf { it.isNotBlank() }
         if (mediaUrl != null || storagePath != null) {
@@ -938,20 +1141,22 @@ object MediaCompressor {
                 storagePath = storagePath,
             )
             if (file != null && file.exists() && file.length() > 0L) {
-                return runCatching { file.readBytes() }.getOrNull()
+                return StatusMediaSource.CachedFile(file)
             }
         }
         val rawBase64 = status.mediaBase64?.takeIf { it.isNotBlank() } ?: return null
-        return runCatching { Base64.decode(rawBase64, Base64.DEFAULT) }.getOrNull()
+        val decoded = runCatching { Base64.decode(rawBase64, Base64.DEFAULT) }.getOrNull() ?: return null
+        return StatusMediaSource.DecodedBytes(decoded)
     }
 
     suspend fun saveStatusMediaToDevice(context: Context, status: StatusItem): Result<String> = withContext(Dispatchers.IO) {
-        val bytes = resolveStatusMediaBytes(context, status)
+        val source = resolveStatusMediaSource(context, status)
             ?: return@withContext Result.failure(IllegalArgumentException("لا توجد وسائط للحفظ"))
         val isVideo = status.resolvedType() == StatusType.VIDEO
         val ext = if (isVideo) "mp4" else "jpg"
         val mime = if (isVideo) "video/mp4" else "image/jpeg"
         val fileName = "Wesal_${System.currentTimeMillis()}.$ext"
+        val callerContext = currentCoroutineContext()
         return@withContext try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val collection = if (isVideo) {
@@ -971,19 +1176,43 @@ object MediaCompressor {
                 val resolver = context.contentResolver
                 val itemUri = resolver.insert(collection, values)
                     ?: return@withContext Result.failure(IllegalStateException("تعذر إنشاء ملف الحفظ"))
-                resolver.openOutputStream(itemUri)?.use { out ->
-                    out.write(bytes)
+                try {
+                    val output = resolver.openOutputStream(itemUri)
+                        ?: throw IllegalStateException("تعذر فتح ملف الحفظ")
+                    output.use { out ->
+                        source.openStream().use { input ->
+                            streamCopyWithCancellation(
+                                input = input,
+                                output = out,
+                                checkCancellation = { callerContext.ensureActive() },
+                            )
+                        }
+                    }
+                    values.clear()
+                    values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    resolver.update(itemUri, values, null, null)
+                } catch (t: Throwable) {
+                    runCatching { resolver.delete(itemUri, null, null) }
+                    if (t is CancellationException) throw t
+                    throw t
                 }
-                values.clear()
-                values.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                resolver.update(itemUri, values, null, null)
                 Result.success("تم حفظ القصة في المعرض")
             } else {
                 // Zero-permission export via Android Share / Save Sheet on older Android versions
                 val dir = File(context.cacheDir, "shared_files").apply { mkdirs() }
-                val file = File(dir, fileName)
-                file.writeBytes(bytes)
-                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                val destFile = File(dir, fileName)
+                val written = writeStreamAtomicallyToFile(destFile) { out ->
+                    source.openStream().use { input ->
+                        streamCopyWithCancellation(
+                            input = input,
+                            output = out,
+                            checkCancellation = { callerContext.ensureActive() },
+                        )
+                    }
+                }.getOrElse { err ->
+                    return@withContext Result.failure(err)
+                }
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", written)
                 val share = Intent(Intent.ACTION_SEND).apply {
                     type = mime
                     putExtra(Intent.EXTRA_STREAM, uri)
@@ -995,22 +1224,35 @@ object MediaCompressor {
                 context.startActivity(chooser)
                 Result.success("اختر مكان حفظ أو مشاركة القصة")
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
     }
 
     suspend fun shareStatusMediaAsync(context: Context, status: StatusItem): Result<Unit> = withContext(Dispatchers.IO) {
-        val bytes = resolveStatusMediaBytes(context, status)
+        val source = resolveStatusMediaSource(context, status)
             ?: return@withContext Result.failure(IllegalArgumentException("لا توجد وسائط للمشاركة"))
         val isVideo = status.resolvedType() == StatusType.VIDEO
         val ext = if (isVideo) "mp4" else "jpg"
         val mime = if (isVideo) "video/mp4" else "image/jpeg"
+        val callerContext = currentCoroutineContext()
         return@withContext try {
             val dir = File(context.cacheDir, "shared_files").apply { mkdirs() }
-            val file = File(dir, "wesal_story_${status.id.ifBlank { "media" }}.$ext")
-            file.writeBytes(bytes)
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val destFile = File(dir, "wesal_story_${status.id.ifBlank { "media" }}.$ext")
+            val written = writeStreamAtomicallyToFile(destFile) { out ->
+                source.openStream().use { input ->
+                    streamCopyWithCancellation(
+                        input = input,
+                        output = out,
+                        checkCancellation = { callerContext.ensureActive() },
+                    )
+                }
+            }.getOrElse { err ->
+                return@withContext Result.failure(err)
+            }
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", written)
             val shareIntent = Intent(Intent.ACTION_SEND).apply {
                 type = mime
                 putExtra(Intent.EXTRA_STREAM, uri)
@@ -1024,6 +1266,8 @@ object MediaCompressor {
             }
             context.startActivity(chooser)
             Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -1038,7 +1282,7 @@ object MediaCompressor {
             val bytes = Base64.decode(rawBase64, Base64.DEFAULT)
             val dir = File(context.cacheDir, "shared_files").apply { mkdirs() }
             val file = File(dir, "wesal_story_${status.id.ifBlank { "media" }}.$ext")
-            file.writeBytes(bytes)
+            writeStreamAtomicallyToFile(file) { out -> out.write(bytes) }.getOrThrow()
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             val shareIntent = Intent(Intent.ACTION_SEND).apply {
                 type = mime
@@ -1182,7 +1426,7 @@ object MediaCompressor {
                 val dir = File(context.cacheDir, "shared_files").apply { mkdirs() }
                 val safeName = fileName.replace(Regex("[^a-zA-Z0-9._\\-\\u0600-\\u06FF]"), "_")
                 val file = File(dir, safeName.ifBlank { "file.bin" })
-                file.writeBytes(bytes)
+                writeStreamAtomicallyToFile(file) { out -> out.write(bytes) }.getOrThrow()
                 FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             }
             val intent = Intent(Intent.ACTION_VIEW).apply {
@@ -1206,7 +1450,7 @@ object MediaCompressor {
             val dir = File(context.cacheDir, "shared_files").apply { mkdirs() }
             val safeName = fileName.replace(Regex("[^a-zA-Z0-9._\\-\\u0600-\\u06FF]"), "_")
             val file = File(dir, safeName.ifBlank { "file.bin" })
-            file.writeBytes(bytes)
+            writeStreamAtomicallyToFile(file) { out -> out.write(bytes) }.getOrThrow()
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, mimeType.ifBlank { "*/*" })

@@ -21,7 +21,9 @@ class ExampleUnitTest {
     fun `username validation enforces bounds, English letter requirement, and allowed characters`() {
         assertTrue(UsernamePolicy.validate("") is UsernameValidationResult.Invalid)
         assertTrue(UsernamePolicy.validate("ab") is UsernameValidationResult.Invalid)
-        assertTrue(UsernamePolicy.validate("ali") is UsernameValidationResult.Valid)
+        assertTrue(UsernamePolicy.validate("ali") is UsernameValidationResult.Invalid)
+        assertTrue(UsernamePolicy.validateExisting("ali") is UsernameValidationResult.Valid)
+        assertTrue(UsernamePolicy.validate("alix") is UsernameValidationResult.Valid)
         assertTrue(UsernamePolicy.validate("12345") is UsernameValidationResult.Invalid)
         assertTrue(UsernamePolicy.validate("_____") is UsernameValidationResult.Invalid)
         assertTrue(UsernamePolicy.validate("ahmed iraq") is UsernameValidationResult.Invalid)

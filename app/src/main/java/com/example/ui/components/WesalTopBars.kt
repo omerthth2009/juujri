@@ -96,11 +96,12 @@ fun WesalHeaderContainer(
                 spotColor = tokens.shadowAmbient,
             ),
     ) {
+        val hasLiveBlur = LocalWesalSky.current != null && !LocalWesalInsideSkySource.current && isWesalNativeGpuSafe()
         Box(
             modifier = Modifier
                 .matchParentSize()
                 .wesalBackdropBlur(radius = 22, tintColor = headerColor)
-                .background(headerColor),
+                .then(if (hasLiveBlur) Modifier else Modifier.background(headerColor)),
         )
         Column(
             modifier = Modifier

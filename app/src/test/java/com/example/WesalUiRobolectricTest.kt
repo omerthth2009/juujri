@@ -120,6 +120,7 @@ class WesalUiRobolectricTest {
     val composeRule = createComposeRule()
 
     @Test
+    @Config(qualifiers = "ar")
     fun `bottom dock renders all 5 WhatsApp 2026 tabs and switches selection in RTL`() {
         var selectedIndex by mutableIntStateOf(0)
         val context = ApplicationProvider.getApplicationContext<Context>()

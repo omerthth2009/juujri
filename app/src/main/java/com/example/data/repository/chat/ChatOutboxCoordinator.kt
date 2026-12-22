@@ -30,7 +30,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -47,7 +46,6 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
-import java.util.Date
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -68,12 +66,13 @@ internal class ChatOutboxCoordinator(
     private val activeUploadJobs = ConcurrentHashMap<String, Job>()
     private val cancelledUploadIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val outboxDispatchMutexes = ConcurrentHashMap<String, Mutex>()
-    private val sharedPendingOutboxFlows = ConcurrentHashMap<String, SharedFlow<Result<List<OutboxMessage>>>>()
+    private val sharedPendingOutboxFlows = com.example.data.firestore.BoundedLruCache<String, SharedFlow<Result<List<OutboxMessage>>>>(maxEntries = 8)
     private val _uploadProgressFlow = MutableStateFlow<Map<String, MediaUploadProgress>>(emptyMap())
     val uploadProgressFlow: StateFlow<Map<String, MediaUploadProgress>> = _uploadProgressFlow.asStateFlow()
 
     fun clearCaches() {
         sharedPendingOutboxFlows.clear()
+        outboxDispatchMutexes.clear()
     }
 
     fun observeChatOutboxMessages(chatId: String, uid: String): Flow<List<OutboxMessage>> = flow {
@@ -107,7 +106,7 @@ internal class ChatOutboxCoordinator(
         }
         ensureCacheScopeForUid(activeUid)
         val path = "users/$activeUid/outboxMessages"
-        val shared = sharedPendingOutboxFlows.computeIfAbsent(activeUid) {
+        val shared = sharedPendingOutboxFlows.getOrPut(activeUid) {
             db.collection("users").document(activeUid).collection("outboxMessages")
                 .whereIn("status", listOf(OutboxStatus.QUEUED.name, OutboxStatus.SENDING.name))
                 .observeSnapshotsOnBackground { snapshot ->
@@ -216,7 +215,7 @@ internal class ChatOutboxCoordinator(
             "nextRetryAtMillis" to nextRetryAtMillis.coerceAtLeast(0L),
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp(),
-        ).filterValues { it != null }.mapValues { it.value!! }
+        ).entries.mapNotNull { (key, value) -> value?.let { key to it } }.toMap()
     }
 
     suspend fun enqueueOutboxMessage(
@@ -956,8 +955,8 @@ internal class ChatOutboxCoordinator(
                             item.mimeType,
                             if (msgType == MessageType.VIDEO) MediaAttachmentKind.VIDEO else MediaAttachmentKind.IMAGE,
                         )
-                        val parentCacheRoot = f.parentFile?.parentFile
-                        if (parentCacheRoot != null && f.parentFile?.name == "staged_media") {
+                        val parentCacheRoot = ChatMediaManager.resolveStagedCacheRoot(f, setOf("staged_media"))
+                        if (parentCacheRoot != null) {
                             runCatching {
                                 val cacheDir = File(parentCacheRoot, "media_cache").apply { mkdirs() }
                                 val dest = File(cacheDir, "msg_${item.id}.$ext")
@@ -965,8 +964,8 @@ internal class ChatOutboxCoordinator(
                             }
                         }
                     } else if (msgType == MessageType.AUDIO && f.exists()) {
-                        val parentCacheRoot = f.parentFile?.parentFile
-                        if (parentCacheRoot != null && f.parentFile?.name in setOf("voice_recordings", "staged_media")) {
+                        val parentCacheRoot = ChatMediaManager.resolveStagedCacheRoot(f, setOf("voice_recordings", "staged_media"))
+                        if (parentCacheRoot != null) {
                             runCatching {
                                 val cacheDir = File(parentCacheRoot, "voice_cache").apply { mkdirs() }
                                 val safeKey = item.id.replace(Regex("[^a-zA-Z0-9_\\-]"), "_")

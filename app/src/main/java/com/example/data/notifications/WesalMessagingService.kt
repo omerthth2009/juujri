@@ -1,62 +1,31 @@
 package com.example.data.notifications
 
-import android.util.Log
-import com.example.data.firestore.FirestoreProvider
-import com.example.data.repository.AuthRepository
-import com.example.lifecycle.ErrorDomain
-import com.example.lifecycle.WesalCrashlytics
+import com.example.data.ai.ensureAppCheckConfigured
+import com.example.data.work.FcmTokenSyncScheduler
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
 
 class WesalMessagingService : FirebaseMessagingService() {
 
-    private val serviceScope = CoroutineScope(
-        SupervisorJob() + Dispatchers.IO + WesalCrashlytics.coroutineExceptionHandler(
-            domain = ErrorDomain.NOTIFICATION,
-            stage = "fcm_service_scope",
-        )
-    )
-
     override fun onNewToken(token: String) {
         super.onNewToken(token)
-        if (token.isBlank() || FirebaseApp.getApps(applicationContext).isEmpty()) return
-        val uid = Firebase.auth.currentUser?.uid ?: return
-        serviceScope.launch {
-            runCatching {
-                val db = FirestoreProvider.getReadyInstance(applicationContext)
-                if (Firebase.auth.currentUser?.uid == uid) {
-                    com.example.data.WesalAppContainer.getOrCreate(db, Firebase.auth)
-                        .authRepository
-                        .syncFcmToken(tokenOverride = token)
-                }
-            }.onFailure { err ->
-                if (err is CancellationException) throw err
-                Log.w(TAG, "Failed to update refreshed FCM token: ${err.message}")
-                WesalCrashlytics.reportError(
-                    domain = ErrorDomain.NOTIFICATION,
-                    stage = "fcm_token_sync",
-                    throwable = err,
-                )
-            }
-        }
-    }
-
-    override fun onDestroy() {
-        serviceScope.cancel()
-        super.onDestroy()
+        if (token.isBlank()) return
+        ensureAppCheckConfigured(applicationContext)
+        if (FirebaseApp.getApps(applicationContext).isEmpty()) return
+        val uid = Firebase.auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return
+        FcmTokenSyncScheduler.enqueueTokenSync(
+            context = applicationContext,
+            expectedUid = uid,
+            token = token,
+        )
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
         super.onMessageReceived(message)
+        ensureAppCheckConfigured(applicationContext)
         if (FirebaseApp.getApps(applicationContext).isEmpty()) return
         val activeUid = Firebase.auth.currentUser?.uid
         if (activeUid.isNullOrBlank()) return
@@ -75,7 +44,31 @@ class WesalMessagingService : FirebaseMessagingService() {
             ?: message.notification?.body
             ?: ""
 
+        val sentAtMs = data["sentAtMs"]?.toLongOrNull()
+        val nowMs = System.currentTimeMillis()
+
+        if (type.equals("MISSED_CALL", ignoreCase = true)) {
+            val isVideo = data["isVideo"]?.equals("true", ignoreCase = true) == true ||
+                data["callType"]?.equals("VIDEO", ignoreCase = true) == true ||
+                body.contains("فيديو")
+            if (callId.isNotBlank()) {
+                WesalNotificationHelper.cancelCallNotification(applicationContext, callId)
+                WesalNotificationHelper.showMissedCallNotification(
+                    context = applicationContext,
+                    callerName = title,
+                    isVideo = isVideo,
+                    callId = callId,
+                    expectedUid = activeUid,
+                )
+            }
+            return
+        }
+
         if (type.equals("CALL", ignoreCase = true) || callId.isNotBlank()) {
+            // Discard delayed/stale call alerts delivered long after the ringing window expired.
+            if (sentAtMs != null && sentAtMs > 0L && (nowMs - sentAtMs) > 75_000L) {
+                return
+            }
             val isVideo = data["isVideo"]?.equals("true", ignoreCase = true) == true ||
                 data["callType"]?.equals("VIDEO", ignoreCase = true) == true ||
                 body.contains("فيديو")
@@ -86,6 +79,7 @@ class WesalMessagingService : FirebaseMessagingService() {
                     callerName = title,
                     isVideo = isVideo,
                     callId = callId,
+                    expectedUid = activeUid,
                 )
             }
             return
@@ -95,18 +89,22 @@ class WesalMessagingService : FirebaseMessagingService() {
             return
         }
 
+        val isGroup = type.equals("GROUP_MESSAGE", ignoreCase = true) ||
+            data["isGroup"]?.equals("true", ignoreCase = true) == true
+
         if (body.isNotBlank() || title.isNotBlank()) {
+            if (chatId.isNotBlank()) {
+                WesalNotificationHelper.recordFcmChatAlert(chatId, nowMs)
+            }
             WesalNotificationHelper.showMessageNotification(
                 context = applicationContext,
                 title = title,
                 body = body.ifBlank { "رسالة جديدة عبر وصال" },
                 chatId = chatId,
                 messageId = messageId,
+                expectedUid = activeUid,
+                isGroup = isGroup,
             )
         }
-    }
-
-    private companion object {
-        private const val TAG = "WesalMessagingService"
     }
 }

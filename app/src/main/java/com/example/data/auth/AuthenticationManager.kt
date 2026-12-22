@@ -66,6 +66,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
 
 private const val AUTH_LOG_TAG = "AuthenticationManager"
 
@@ -150,9 +151,14 @@ interface FirestoreProfileGateway {
     ): Result<String>
 
     suspend fun registerDeviceSession(sessionId: String): Result<Unit>
-    suspend fun syncFcmToken()
+    suspend fun syncFcmToken(expectedUid: String? = null)
     suspend fun prepareForSignOut(uid: String)
 }
+
+data class LocalAccountCleanupRequest(
+    val departingUid: String? = null,
+    val preserveAutoSignInSuppressed: Boolean = false,
+)
 
 interface SessionPreferencesStore {
     val cachedSessionFlow: Flow<CachedAuthSession?>
@@ -550,8 +556,8 @@ class AuthRepositoryProfileGateway(
     override suspend fun registerDeviceSession(sessionId: String): Result<Unit> =
         readyRepo().registerDeviceSession(sessionId)
 
-    override suspend fun syncFcmToken() {
-        readyRepo().syncFcmToken()
+    override suspend fun syncFcmToken(expectedUid: String?) {
+        readyRepo().syncFcmToken(expectedUid = expectedUid)
     }
 
     override suspend fun prepareForSignOut(uid: String) {
@@ -583,7 +589,7 @@ private class UnconfiguredFirestoreProfileGateway : FirestoreProfileGateway {
     ): Result<String> = Result.failure(IllegalStateException("إعدادات Firebase غير متوفرة حالياً."))
 
     override suspend fun registerDeviceSession(sessionId: String): Result<Unit> = Result.success(Unit)
-    override suspend fun syncFcmToken() = Unit
+    override suspend fun syncFcmToken(expectedUid: String?) = Unit
     override suspend fun prepareForSignOut(uid: String) = Unit
 }
 
@@ -597,6 +603,7 @@ class AuthenticationManager(
     private val managerScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val clockMillis: () -> Long = { System.currentTimeMillis() },
     private val onClearLocalAccountState: suspend () -> Unit = {},
+    private val onClearLocalAccountStateWithRequest: (suspend (LocalAccountCleanupRequest) -> Unit)? = null,
 ) {
     private val signInMutex = Mutex()
     private val profileLinkMutex = Mutex()
@@ -608,18 +615,30 @@ class AuthenticationManager(
     private val profileLinkStatus = MutableStateFlow(ProfileLinkStatus())
     private val profileObserveNonce = MutableStateFlow(0)
     private val profileListenerError = MutableStateFlow<Pair<String, String>?>(null)
+    private val sessionGeneration = AtomicLong(0L)
     @Volatile
     private var lastObservedUid: String? = authGateway.currentAccount?.uid
     @Volatile
     private var lastClearedTransitionKey: String? = null
     @Volatile
     private var isSigningOut: Boolean = false
+    @Volatile
     private var activeSignInSessionTimestampMs: Long? = null
 
     private val _currentAccount = MutableStateFlow(authGateway.currentAccount)
     val currentAccount: StateFlow<AuthenticatedAccount?> = _currentAccount.asStateFlow()
 
     val cachedSession: StateFlow<CachedAuthSession?> = sessionStore.cachedSessionFlow
+        .catch { err ->
+            Log.w(AUTH_LOG_TAG, "cachedSessionFlow failed during startup: ${err.message}")
+            WesalCrashlytics.logWarning(
+                domain = ErrorDomain.AUTH,
+                stage = "cached_session_flow",
+                message = "Falling back to null cached session",
+                throwable = err,
+            )
+            emit(null)
+        }
         .stateIn(managerScope, SharingStarted.Eagerly, null)
 
     private val liveAccountFlow: Flow<AuthenticatedAccount?> = authGateway.observeAuthAccount()
@@ -665,9 +684,18 @@ class AuthenticationManager(
     val authState: StateFlow<AuthSessionState> = combine(
         liveAccountFlow,
         liveProfileFlow,
-        sessionStore.cachedSessionFlow,
-        sessionStore.guestModeActiveFlow,
-        sessionStore.autoSignInSuppressedFlow,
+        sessionStore.cachedSessionFlow.catch { err ->
+            Log.w(AUTH_LOG_TAG, "authState cachedSessionFlow error: ${err.message}")
+            emit(null)
+        },
+        sessionStore.guestModeActiveFlow.catch { err ->
+            Log.w(AUTH_LOG_TAG, "authState guestModeActiveFlow error: ${err.message}")
+            emit(false)
+        },
+        sessionStore.autoSignInSuppressedFlow.catch { err ->
+            Log.w(AUTH_LOG_TAG, "authState autoSignInSuppressedFlow error: ${err.message}")
+            emit(false)
+        },
         operationFlags,
         profileLinkStatus,
         profileListenerError,
@@ -727,6 +755,11 @@ class AuthenticationManager(
                 val newUid = account?.uid
                 val prevUid = lastObservedUid
                 lastObservedUid = newUid
+                val transitionEpoch = if (prevUid != newUid) {
+                    sessionGeneration.incrementAndGet()
+                } else {
+                    sessionGeneration.get()
+                }
 
                 if (account == null) {
                     WesalCrashlytics.setUserId(null, authStateLabel = "signed_out")
@@ -734,25 +767,39 @@ class AuthenticationManager(
                     profileListenerError.value = null
                     ensurePersistenceIsolatedForUid(null)
                     if (prevUid != null) {
-                        sessionStore.setAutoSignInSuppressed(true)
-                        sessionStore.clearCachedAuthSession()
-                        ensureLocalStateClearedForTransition(prevUid, null)
+                        sessionWriteMutex.withLock {
+                            if (sessionGeneration.get() == transitionEpoch && authGateway.currentAccount == null) {
+                                runCatching { sessionStore.setAutoSignInSuppressed(true) }
+                                    .onFailure { Log.w(AUTH_LOG_TAG, "Failed persisting autoSignInSuppressed: ${it.message}") }
+                                runCatching { sessionStore.clearCachedAuthSession() }
+                                    .onFailure { Log.w(AUTH_LOG_TAG, "Failed clearing cached session: ${it.message}") }
+                            }
+                        }
+                        ensureLocalStateClearedForTransition(prevUid, null, preserveAutoSignInSuppressed = true)
                     }
                 } else {
                     WesalCrashlytics.setUserId(account.uid, authStateLabel = "authenticated")
                     if (prevUid != null && prevUid != newUid) {
                         sessionWriteMutex.withLock {
-                            sessionStore.clearCachedAuthSession()
+                            if (sessionGeneration.get() == transitionEpoch && authGateway.currentAccount?.uid == newUid) {
+                                runCatching { sessionStore.clearCachedAuthSession() }
+                                    .onFailure { Log.w(AUTH_LOG_TAG, "Failed clearing previous cached session: ${it.message}") }
+                            }
                         }
                         profileLinkStatus.value = ProfileLinkStatus(uid = newUid, isSyncing = true)
-                        ensureLocalStateClearedForTransition(prevUid, newUid)
+                        ensureLocalStateClearedForTransition(prevUid, newUid, preserveAutoSignInSuppressed = false)
                     }
                     ensurePersistenceIsolatedForUid(newUid)
                     operationFlags.value = UiOperationFlags()
                     sessionWriteMutex.withLock {
-                        if (!isSigningOut && authGateway.currentAccount?.uid == account.uid) {
-                            sessionStore.setGuestModeActive(false)
-                            sessionStore.setAutoSignInSuppressed(false)
+                        if (!isSigningOut &&
+                            sessionGeneration.get() == transitionEpoch &&
+                            authGateway.currentAccount?.uid == account.uid
+                        ) {
+                            runCatching { sessionStore.setGuestModeActive(false) }
+                                .onFailure { Log.w(AUTH_LOG_TAG, "Failed clearing guest mode flag: ${it.message}") }
+                            runCatching { sessionStore.setAutoSignInSuppressed(false) }
+                                .onFailure { Log.w(AUTH_LOG_TAG, "Failed clearing autoSignInSuppressed flag: ${it.message}") }
                         }
                     }
                     linkAccountInternal(account, forceRefresh = prevUid != null && prevUid != newUid)
@@ -762,17 +809,25 @@ class AuthenticationManager(
 
         managerScope.launch {
             combine(liveAccountFlow, liveProfileFlow) { account, profile ->
-                account to profile
-            }.collect { (account, profile) ->
+                Triple(account, profile, sessionGeneration.get())
+            }.collect { (account, profile, expectedEpoch) ->
                 if (!isSigningOut && account != null && profile != null && profile.uid == account.uid) {
                     val signedInTs = activeSignInSessionTimestampMs
                     sessionWriteMutex.withLock {
-                        if (!isSigningOut && authGateway.currentAccount?.uid == account.uid) {
-                            sessionStore.saveCachedAuthSession(
-                                user = profile,
-                                signedInAtMillis = signedInTs,
-                                providerId = account.providerId,
-                            )
+                        if (!isSigningOut &&
+                            sessionGeneration.get() == expectedEpoch &&
+                            authGateway.currentAccount?.uid == account.uid &&
+                            profile.uid == account.uid
+                        ) {
+                            runCatching {
+                                sessionStore.saveCachedAuthSession(
+                                    user = profile,
+                                    signedInAtMillis = signedInTs,
+                                    providerId = account.providerId,
+                                )
+                            }.onFailure { err ->
+                                Log.w(AUTH_LOG_TAG, "Failed saving cached auth session: ${err.message}")
+                            }
                         }
                     }
                 }
@@ -883,20 +938,41 @@ class AuthenticationManager(
         }
         return exchangeResult.fold(
             onSuccess = { account ->
+                val exchangeEpoch = if (previousUid != account.uid) {
+                    sessionGeneration.incrementAndGet()
+                } else {
+                    sessionGeneration.get()
+                }
                 if (previousUid != null && previousUid != account.uid) {
-                    sessionStore.clearCachedAuthSession()
+                    sessionWriteMutex.withLock {
+                        if (sessionGeneration.get() == exchangeEpoch && authGateway.currentAccount?.uid == account.uid) {
+                            runCatching { sessionStore.clearCachedAuthSession() }
+                                .onFailure { Log.w(AUTH_LOG_TAG, "Failed clearing cached session on account swap: ${it.message}") }
+                        }
+                    }
                     profileLinkStatus.value = ProfileLinkStatus(uid = account.uid, isSyncing = true)
-                    ensureLocalStateClearedForTransition(previousUid, account.uid)
+                    ensureLocalStateClearedForTransition(previousUid, account.uid, preserveAutoSignInSuppressed = false)
                 }
                 ensurePersistenceIsolatedForUid(account.uid)
                 _currentAccount.value = account
-                sessionStore.setAutoSignInSuppressed(false)
-                sessionStore.setGuestModeActive(false)
+                sessionWriteMutex.withLock {
+                    if (!isSigningOut &&
+                        sessionGeneration.get() == exchangeEpoch &&
+                        authGateway.currentAccount?.uid == account.uid
+                    ) {
+                        runCatching { sessionStore.setAutoSignInSuppressed(false) }
+                            .onFailure { Log.w(AUTH_LOG_TAG, "Failed clearing autoSignInSuppressed: ${it.message}") }
+                        runCatching { sessionStore.setGuestModeActive(false) }
+                            .onFailure { Log.w(AUTH_LOG_TAG, "Failed clearing guestModeActive: ${it.message}") }
+                    }
+                }
                 linkAccountInternal(account, forceRefresh = previousUid != null && previousUid != account.uid)
                 GoogleSignInOutcome.Success(account)
             },
             onFailure = { err ->
-                activeSignInSessionTimestampMs = null
+                if (activeSignInSessionTimestampMs == pendingSignInTimestamp) {
+                    activeSignInSessionTimestampMs = null
+                }
                 val msg = GoogleCredentialErrorClassifier.formatFirebaseAuthExchangeFailure(err)
                 operationFlags.value = operationFlags.value.copy(errorMessage = msg)
                 GoogleSignInOutcome.Failure(msg, err)
@@ -921,8 +997,13 @@ class AuthenticationManager(
 
         val cleared = if (priorUid != null && priorUid != cleanTarget) {
             withContext(NonCancellable) {
-                runCatching { sessionStore.clearCachedAuthSession() }
-                runCatching { onClearLocalAccountState() }
+                sessionWriteMutex.withLock {
+                    runCatching { sessionStore.clearCachedAuthSession() }
+                }
+                invokeClearLocalAccountState(
+                    departingUid = priorUid,
+                    preserveAutoSignInSuppressed = isSigningOut,
+                )
             }
             profileObserveNonce.value += 1
             true
@@ -931,22 +1012,48 @@ class AuthenticationManager(
         }
         if (storedUid != cleanTarget) {
             withContext(NonCancellable) {
-                runCatching { sessionStore.setLastActiveFirestoreUid(cleanTarget) }
+                sessionWriteMutex.withLock {
+                    runCatching { sessionStore.setLastActiveFirestoreUid(cleanTarget) }
+                }
             }
         }
         cleared
     }
 
+    private suspend fun invokeClearLocalAccountState(
+        departingUid: String?,
+        preserveAutoSignInSuppressed: Boolean,
+    ) {
+        val request = LocalAccountCleanupRequest(
+            departingUid = departingUid?.takeIf { it.isNotBlank() },
+            preserveAutoSignInSuppressed = preserveAutoSignInSuppressed,
+        )
+        runCatching {
+            val callback = onClearLocalAccountStateWithRequest
+            if (callback != null) {
+                callback(request)
+            } else {
+                onClearLocalAccountState()
+            }
+        }
+    }
+
     private suspend fun ensureLocalStateClearedForTransition(
         fromUid: String,
         toUid: String?,
+        preserveAutoSignInSuppressed: Boolean = false,
     ) = transitionMutex.withLock {
         val key = "$fromUid->${toUid.orEmpty()}"
         if (lastClearedTransitionKey == key) return@withLock
         lastClearedTransitionKey = key
         withContext(NonCancellable) {
-            runCatching { onClearLocalAccountState() }
-            runCatching { sessionStore.setLastActiveFirestoreUid(toUid) }
+            invokeClearLocalAccountState(
+                departingUid = fromUid,
+                preserveAutoSignInSuppressed = preserveAutoSignInSuppressed,
+            )
+            sessionWriteMutex.withLock {
+                runCatching { sessionStore.setLastActiveFirestoreUid(toUid) }
+            }
         }
         profileObserveNonce.value += 1
     }
@@ -991,7 +1098,7 @@ class AuthenticationManager(
                     if (sessionId.isNotBlank()) {
                         runCatching { profileGateway.registerDeviceSession(sessionId) }
                     }
-                    runCatching { profileGateway.syncFcmToken() }
+                    runCatching { profileGateway.syncFcmToken(expectedUid = account.uid) }
                 }
                 profileLinkStatus.value = ProfileLinkStatus(
                     uid = account.uid,
@@ -1027,6 +1134,10 @@ class AuthenticationManager(
         displayName: String? = null,
         about: String? = null,
     ): Result<String> {
+        val expectedAccount = authGateway.currentAccount
+        val expectedUid = expectedAccount?.uid
+        val expectedEpoch = sessionGeneration.get()
+        val signedInTs = activeSignInSessionTimestampMs
         val result = withContext(ioDispatcher) {
             profileGateway.reserveOrUpdateUsername(
                 rawUsername = rawUsername,
@@ -1034,50 +1145,71 @@ class AuthenticationManager(
                 about = about,
             )
         }
-        if (result.isSuccess) {
-            val account = authGateway.currentAccount
+        if (result.isSuccess && expectedUid != null && expectedAccount != null) {
             val currentState = authState.value as? AuthSessionState.Authenticated
-            val baseUser = currentState?.effectiveProfile
-                ?: account?.let {
-                    PrivateUser(
-                        id = it.uid,
-                        uid = it.uid,
-                        displayName = displayName?.trim()?.takeIf { n -> n.isNotEmpty() }
-                            ?: it.displayName
-                            ?: "مستخدم وصال",
-                        email = it.email,
-                        photoUrl = it.photoUrl,
-                    )
+            val baseUser = currentState?.effectiveProfile?.takeIf { it.uid == expectedUid }
+                ?: PrivateUser(
+                    id = expectedUid,
+                    uid = expectedUid,
+                    displayName = displayName?.trim()?.takeIf { n -> n.isNotEmpty() }
+                        ?: expectedAccount.displayName
+                        ?: "مستخدم وصال",
+                    email = expectedAccount.email,
+                    photoUrl = expectedAccount.photoUrl,
+                )
+            val claimedUsername = result.getOrNull()
+            val updated = baseUser.copy(
+                displayName = displayName?.trim()?.takeIf { it.isNotEmpty() } ?: baseUser.displayName,
+                about = about?.trim() ?: baseUser.about,
+                username = claimedUsername ?: baseUser.username,
+                normalizedUsername = claimedUsername?.lowercase() ?: baseUser.normalizedUsername,
+            )
+            sessionWriteMutex.withLock {
+                if (!isSigningOut &&
+                    sessionGeneration.get() == expectedEpoch &&
+                    authGateway.currentAccount?.uid == expectedUid
+                ) {
+                    runCatching {
+                        sessionStore.saveCachedAuthSession(
+                            user = updated,
+                            signedInAtMillis = signedInTs,
+                            providerId = expectedAccount.providerId,
+                        )
+                    }.onFailure { err ->
+                        Log.w(AUTH_LOG_TAG, "Failed saving cached auth session after claimUsername: ${err.message}")
+                    }
                 }
-            if (baseUser != null && account != null) {
-                val claimedUsername = result.getOrNull()
-                val updated = baseUser.copy(
-                    displayName = displayName?.trim()?.takeIf { it.isNotEmpty() } ?: baseUser.displayName,
-                    about = about?.trim() ?: baseUser.about,
-                    username = claimedUsername ?: baseUser.username,
-                    normalizedUsername = claimedUsername?.lowercase() ?: baseUser.normalizedUsername,
-                )
-                sessionStore.saveCachedAuthSession(
-                    user = updated,
-                    signedInAtMillis = activeSignInSessionTimestampMs,
-                    providerId = account.providerId,
-                )
             }
         }
         return result
     }
 
     suspend fun enterGuestMode() {
-        operationFlags.value = operationFlags.value.copy(errorMessage = null)
-        sessionStore.setGuestModeActive(true)
-        WesalCrashlytics.setUserId("guest", authStateLabel = "guest")
-        WesalCrashlytics.logBreadcrumb("Entered local guest mode", ErrorDomain.AUTH)
+        val expectedEpoch = sessionGeneration.get()
+        sessionWriteMutex.withLock {
+            if (isSigningOut ||
+                sessionGeneration.get() != expectedEpoch ||
+                authGateway.currentAccount != null
+            ) {
+                return@withLock
+            }
+            operationFlags.value = operationFlags.value.copy(errorMessage = null)
+            sessionStore.setGuestModeActive(true)
+            WesalCrashlytics.setUserId("guest", authStateLabel = "guest")
+            WesalCrashlytics.logBreadcrumb("Entered local guest mode", ErrorDomain.AUTH)
+        }
     }
 
     suspend fun exitGuestMode() {
-        sessionStore.setGuestModeActive(false)
-        if (authGateway.currentAccount == null) {
-            WesalCrashlytics.setUserId(null, authStateLabel = "signed_out")
+        val expectedEpoch = sessionGeneration.get()
+        sessionWriteMutex.withLock {
+            if (isSigningOut || sessionGeneration.get() != expectedEpoch) {
+                return@withLock
+            }
+            sessionStore.setGuestModeActive(false)
+            if (authGateway.currentAccount == null) {
+                WesalCrashlytics.setUserId(null, authStateLabel = "signed_out")
+            }
         }
     }
 
@@ -1097,6 +1229,7 @@ class AuthenticationManager(
         signOutMutex.withLock {
             withContext(NonCancellable) {
                 isSigningOut = true
+                val signOutEpoch = sessionGeneration.incrementAndGet()
                 try {
                     val uid = authGateway.currentAccount?.uid
                     runCatching { beforeSignOut() }
@@ -1118,7 +1251,15 @@ class AuthenticationManager(
                         runCatching { sessionStore.setLastActiveFirestoreUid(null) }
                     }
                     runCatching { authGateway.signOutFirebase() }
-                    runCatching { onClearLocalAccountState() }
+                    invokeClearLocalAccountState(
+                        departingUid = uid,
+                        preserveAutoSignInSuppressed = true,
+                    )
+                    sessionWriteMutex.withLock {
+                        if (sessionGeneration.get() == signOutEpoch && authGateway.currentAccount == null) {
+                            runCatching { sessionStore.setAutoSignInSuppressed(true) }
+                        }
+                    }
                     _currentAccount.value = null
                 } finally {
                     isSigningOut = false
@@ -1164,26 +1305,24 @@ class AuthenticationManager(
                     readyDbProvider = { FirestoreProvider.getReadyInstance(appContext) },
                 ),
                 sessionStore = prefsRepo,
-                onClearLocalAccountState = {
+                onClearLocalAccountStateWithRequest = { request ->
+                    val departingUid = request.departingUid
+                    val preserveSuppressed = request.preserveAutoSignInSuppressed
                     com.example.data.work.CloudBackupScheduler.cancelAll(appContext)
                     com.example.data.work.MessageOutboxScheduler.cancelAll(appContext)
                     com.example.data.work.ScheduledMessageScheduler.cancelAll(appContext)
+                    com.example.data.work.FcmTokenSyncScheduler.cancelAll(appContext)
+                    com.example.data.work.FcmTokenSyncStore.clearPendingForAccount(appContext, departingUid)
                     com.example.data.notifications.WesalNotificationHelper.cancelAllNotifications(appContext)
                     com.example.data.media.SupabaseStorageRepository.getInstance().clearSessionCaches()
-                    prefsRepo.clearUserSessionDataOnAccountSwitch()
-                    listOf(
-                        "voice_cache",
-                        "voice_recordings",
-                        "staged_media",
-                        "media_cache",
-                        "video_cache",
-                        "avatar_uploads",
-                        "story_uploads",
-                        "shared_files",
-                    ).forEach { dirName ->
-                        runCatching { java.io.File(appContext.cacheDir, dirName).deleteRecursively() }
-                    }
-                    runCatching { java.io.File(appContext.cacheDir, "voice_preview_temp.m4a").delete() }
+                    prefsRepo.clearUserSessionDataOnAccountSwitch(
+                        previousUid = departingUid,
+                        preserveAutoSignInSuppressed = preserveSuppressed,
+                    )
+                    com.example.core.storage.WesalStoragePaths.clearTransientMediaCaches(
+                        context = appContext,
+                        departingUid = departingUid,
+                    )
                     com.example.data.WesalAppContainer.clearSessionCaches()
                     FirestoreProvider.resetAndClearPersistence(appContext)
                 },

@@ -17,6 +17,7 @@ import com.example.data.model.DirectoryUser
 import com.example.data.model.GroupActivity
 import com.example.data.model.GroupActivityType
 import com.example.data.model.Message
+import com.example.data.model.MessageDeliveryState
 import com.example.data.model.MessageType
 import com.example.data.model.OutboxMessage
 import com.example.data.model.RsvpResponse
@@ -27,6 +28,8 @@ import com.example.data.repository.chat.ChatGroupAdminDelegate
 import com.example.data.repository.chat.ChatOutboxCoordinator
 import com.example.data.repository.chat.ChatScheduledAndActivitiesDelegate
 import com.example.data.work.OutboxProcessingResult
+import com.example.lifecycle.ErrorDomain
+import com.example.lifecycle.WesalCrashlytics
 import com.google.android.gms.tasks.Task
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
@@ -66,6 +69,12 @@ data class MessagePage(
     val hasMore: Boolean,
 )
 
+/**
+ * Real-time messaging, outbox delivery, scheduled messages, group moderation, and directory lookup repository.
+ *
+ * Coordinates bounded in-memory caches, shared Firestore snapshot flows, and Supabase media uploads
+ * while delegating specialized queries to `com.example.data.repository.chat` delegates.
+ */
 open class ChatRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth,
@@ -114,7 +123,7 @@ open class ChatRepository(
         requireUserId = ::requireUserId,
         ensureCacheScopeForUid = ::ensureCacheScopeForUid,
         getChatById = { chatId -> getChatById(chatId) },
-        sendScheduledText = { chat, senderName, text, replyToId, replyPreview ->
+        sendScheduledText = { chat, senderName, text, replyToId, replyPreview, messageId ->
             sendMessage(
                 chat = chat,
                 senderName = senderName,
@@ -122,8 +131,10 @@ open class ChatRepository(
                 text = text,
                 replyToId = replyToId,
                 replyPreview = replyPreview,
+                messageId = messageId,
             )
         },
+        nowMillisProvider = ::estimatedServerNowMillis,
     )
 
     private val outboxCoordinator = ChatOutboxCoordinator(
@@ -227,10 +238,9 @@ open class ChatRepository(
                 maxKnownServerTimeMs = ms
             }
             val delta = ms - localNow
-            if (kotlin.math.abs(delta) in 1_000L..600_000L) {
-                serverClockOffsetMs = delta
-            } else if (kotlin.math.abs(delta) < 1_000L) {
-                serverClockOffsetMs = 0L
+            when {
+                kotlin.math.abs(delta) in 1_000L..MAX_SERVER_CLOCK_OFFSET_MS -> serverClockOffsetMs = delta
+                kotlin.math.abs(delta) < 1_000L -> serverClockOffsetMs = 0L
             }
         }
     }
@@ -414,7 +424,7 @@ open class ChatRepository(
             .orderBy("createdAt", Query.Direction.ASCENDING)
             .limitToLast(pageSize)
             .observeSnapshotsOnBackground(MetadataChanges.INCLUDE) { snapshot ->
-                val nowMillis = System.currentTimeMillis()
+                val nowMillis = estimatedServerNowMillis()
                 snapshot.documents.mapNotNull { doc ->
                     doc.toObject(
                         Message::class.java,
@@ -465,7 +475,7 @@ open class ChatRepository(
                     .limit((pageSize + 1).toLong()),
                 timeoutMs = 2_200L,
             ) ?: return Result.failure(IllegalStateException("تعذر تحميل الرسائل الأقدم في وضع عدم الاتصال"))
-            val nowMillis = System.currentTimeMillis()
+            val nowMillis = estimatedServerNowMillis()
             val raw = snap.documents.mapNotNull { doc ->
                 doc.toObject(Message::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     ?.copy(pendingSync = doc.metadata.hasPendingWrites())
@@ -493,13 +503,13 @@ open class ChatRepository(
         val clean = query.trim().lowercase()
         if (clean.isEmpty()) return emptyList()
         auth.currentUser?.uid ?: return emptyList()
-        val nowMillis = System.currentTimeMillis()
+        val nowMillis = estimatedServerNowMillis()
         val results = mutableListOf<Pair<Chat, Message>>()
         chats.take(25).chunked(6).forEach { batch ->
             val batchHits = coroutineScope {
                 batch.map { chat ->
                     async {
-                        runCatching {
+                        try {
                             val targetQuery = db.collection("chats")
                                 .document(chat.id)
                                 .collection("messages")
@@ -521,7 +531,17 @@ open class ChatRepository(
                                         msg.pollQuestion?.lowercase()?.contains(clean) == true
                                     )
                             }.map { chat to it }
-                        }.getOrDefault(emptyList())
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            WesalCrashlytics.logWarning(
+                                domain = ErrorDomain.FIRESTORE,
+                                stage = "global_message_search_chat_failed",
+                                message = "Failed searching messages in chat ${chat.id}",
+                                throwable = e,
+                            )
+                            emptyList()
+                        }
                     }
                 }.awaitAll()
             }
@@ -677,7 +697,7 @@ open class ChatRepository(
             if (!chat.canPost(uid)) {
                 return Result.failure(IllegalStateException("النشر متاح للمشرفين فقط"))
             }
-            val baseNowMs = maxOf(System.currentTimeMillis(), maxKnownServerTimeMs)
+            val baseNowMs = estimatedServerNowMillis()
             val effectiveExpiresAt = expiresAt ?: if (chat.disappearAfterSeconds > 0L) {
                 Timestamp(Date(baseNowMs + (chat.disappearAfterSeconds * 1000L).coerceAtLeast(60_000L)))
             } else {
@@ -1018,16 +1038,40 @@ open class ChatRepository(
         }
         return try {
             requireUserId()
-            val cleanPrev = previousText.trim().take(350)
-            val nextHistory = if (cleanPrev.isNotEmpty() && cleanPrev != cleanText) {
-                (existingHistory + cleanPrev).takeLast(10)
+            val msgRef = db.collection("chats").document(chatId)
+                .collection("messages").document(messageId)
+            if (isOnline) {
+                db.runTransaction { transaction ->
+                    val snap = transaction.get(msgRef)
+                    val livePrev = (snap.getString("text") ?: previousText).trim().take(350)
+                    val liveHistory = (snap.get("editHistory") as? List<*>)
+                        ?.mapNotNull { it as? String }
+                        ?: existingHistory
+                    val nextHistory = if (livePrev.isNotEmpty() && livePrev != cleanText) {
+                        (liveHistory + livePrev).takeLast(10)
+                    } else {
+                        liveHistory.takeLast(10)
+                    }
+                    transaction.update(
+                        msgRef,
+                        mapOf(
+                            "text" to cleanText,
+                            "edited" to true,
+                            "editedAt" to FieldValue.serverTimestamp(),
+                            "editHistory" to nextHistory,
+                        )
+                    )
+                    null
+                }.await()
             } else {
-                existingHistory.takeLast(10)
-            }
-            awaitTaskOfflineAware(
-                db.collection("chats").document(chatId)
-                    .collection("messages").document(messageId)
-                    .update(
+                val cleanPrev = previousText.trim().take(350)
+                val nextHistory = if (cleanPrev.isNotEmpty() && cleanPrev != cleanText) {
+                    (existingHistory + cleanPrev).takeLast(10)
+                } else {
+                    existingHistory.takeLast(10)
+                }
+                awaitTaskOfflineAware(
+                    msgRef.update(
                         mapOf(
                             "text" to cleanText,
                             "edited" to true,
@@ -1035,8 +1079,9 @@ open class ChatRepository(
                             "editHistory" to nextHistory,
                         )
                     ),
-                isOnline = isOnline,
-            )
+                    isOnline = false,
+                )
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1163,17 +1208,22 @@ open class ChatRepository(
             requireUserId()
             val msgRef = db.collection("chats").document(chatId)
                 .collection("messages").document(messageId)
-            val msgSnap = runCatching {
+            val msgSnap = try {
                 FirestoreProvider.getDocumentWithCacheFallback(msgRef, timeoutMs = 1_200L)
-            }.getOrNull()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                WesalCrashlytics.logWarning(
+                    domain = ErrorDomain.FIRESTORE,
+                    stage = "soft_delete_read_metadata_failed",
+                    message = "Failed reading message metadata before soft delete in $chatId/$messageId",
+                    throwable = e,
+                )
+                null
+            }
             val existingPath = msgSnap?.getString("storagePath")
             val existingThumbPath = msgSnap?.getString("thumbnailStoragePath")
-            if (isOnline && !existingPath.isNullOrBlank()) {
-                runCatching { withTimeoutOrNull(2_000L) { storageRepository.deleteObject(existingPath) } }
-            }
-            if (isOnline && !existingThumbPath.isNullOrBlank()) {
-                runCatching { withTimeoutOrNull(2_000L) { storageRepository.deleteObject(existingThumbPath) } }
-            }
+            // Mark Firestore message deleted FIRST so a failed update never leaves broken media.
             awaitTaskOfflineAware(
                 msgRef.update(
                     mapOf(
@@ -1189,6 +1239,34 @@ open class ChatRepository(
                 ),
                 isOnline = isOnline,
             )
+            if (isOnline && !existingPath.isNullOrBlank()) {
+                try {
+                    withTimeoutOrNull(2_000L) { storageRepository.deleteObject(existingPath) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    WesalCrashlytics.logWarning(
+                        domain = ErrorDomain.STORAGE,
+                        stage = "message_media_cleanup_failed",
+                        message = "Failed deleting media object after soft delete for $chatId/$messageId",
+                        throwable = e,
+                    )
+                }
+            }
+            if (isOnline && !existingThumbPath.isNullOrBlank()) {
+                try {
+                    withTimeoutOrNull(2_000L) { storageRepository.deleteObject(existingThumbPath) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    WesalCrashlytics.logWarning(
+                        domain = ErrorDomain.STORAGE,
+                        stage = "message_thumb_cleanup_failed",
+                        message = "Failed deleting thumbnail after soft delete for $chatId/$messageId",
+                        throwable = e,
+                    )
+                }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1361,4 +1439,63 @@ open class ChatRepository(
         senderName: String,
         targetOutboxId: String? = null,
     ): OutboxProcessingResult = outboxCoordinator.processPendingOutbox(senderName, targetOutboxId)
+
+    companion object {
+        /**
+         * Merges an arriving remote [Message] snapshot with an existing local copy
+         * without letting a stale remote snapshot downgrade an already acknowledged
+         * delivery state (SENT_TO_SERVER / DELIVERED_TO_RECIPIENT / READ).
+         */
+        fun mergeMessagePreservingMonotonicState(
+            local: Message?,
+            remote: Message,
+            currentUserId: String,
+        ): Message {
+            if (local == null) return remote
+            val localState = local.resolvedDeliveryState(currentUserId)
+            val remoteState = remote.resolvedDeliveryState(currentUserId)
+            val mergedState = MessageDeliveryState.mergeMonotonic(localState, remoteState)
+            val mergedDeliveredTo = (local.deliveredTo + remote.deliveredTo).distinct()
+            val mergedReadBy = (local.readBy + remote.readBy).distinct()
+            val keepLocalPending = mergedState == MessageDeliveryState.QUEUED ||
+                mergedState == MessageDeliveryState.SENDING ||
+                mergedState == MessageDeliveryState.FAILED
+            return remote.copy(
+                deliveredTo = mergedDeliveredTo,
+                readBy = mergedReadBy,
+                deliveryStatus = mergedState.legacyCode,
+                pendingSync = if (mergedState.rank >= MessageDeliveryState.SENT_TO_SERVER.rank) false else keepLocalPending,
+                sendFailedError = if (mergedState == MessageDeliveryState.FAILED) local.sendFailedError else null,
+            )
+        }
+
+        /**
+         * Deduplicates messages by their stable effective message ID and orders them
+         * deterministically by creation timestamp ascending, then ID ascending.
+         */
+        fun deduplicateAndOrderMessages(
+            messages: List<Message>,
+            currentUserId: String,
+        ): List<Message> {
+            val byId = linkedMapOf<String, Message>()
+            messages.forEach { incoming ->
+                val key = incoming.effectiveMessageId()
+                if (key.isBlank()) return@forEach
+                byId[key] = mergeMessagePreservingMonotonicState(
+                    local = byId[key],
+                    remote = incoming,
+                    currentUserId = currentUserId,
+                )
+            }
+            return byId.values.sortedWith(
+                compareBy<Message>(
+                    { it.createdAt?.seconds ?: Long.MAX_VALUE },
+                    { it.createdAt?.nanoseconds ?: 0 },
+                    { it.effectiveMessageId() },
+                )
+            )
+        }
+
+        private const val MAX_SERVER_CLOCK_OFFSET_MS = 24L * 60L * 60L * 1000L
+    }
 }

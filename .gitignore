@@ -30,3 +30,8 @@ debug.keystore
 supabase/.temp/
 functions/node_modules/
 public/assets/aistudio/
+!/APK YU/
+!/APK YU/Wesal.apk
+*.apk
+*.aab
+*.sha256

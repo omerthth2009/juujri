@@ -429,6 +429,77 @@ object WesalModernIcons {
         }
     }
 
+    val MoonNight: ImageVector by lazy {
+        vectorIcon("WesalMoonNight") {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(20.2f, 14.6f)
+                arcTo(8.3f, 8.3f, 0f, true, true, 9.4f, 3.8f)
+                arcTo(6.6f, 6.6f, 0f, false, false, 20.2f, 14.6f)
+                close()
+            }
+        }
+    }
+
+    val SunLight: ImageVector by lazy {
+        vectorIcon("WesalSunLight") {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(12f, 7.5f)
+                arcTo(4.5f, 4.5f, 0f, true, false, 12f, 16.5f)
+                arcTo(4.5f, 4.5f, 0f, true, false, 12f, 7.5f)
+                close()
+                moveTo(12f, 2.5f)
+                verticalLineTo(4.3f)
+                moveTo(12f, 19.7f)
+                verticalLineTo(21.5f)
+                moveTo(4.3f, 12f)
+                horizontalLineTo(2.5f)
+                moveTo(21.5f, 12f)
+                horizontalLineTo(19.7f)
+                moveTo(5.3f, 5.3f)
+                lineTo(6.6f, 6.6f)
+                moveTo(17.4f, 17.4f)
+                lineTo(18.7f, 18.7f)
+                moveTo(18.7f, 5.3f)
+                lineTo(17.4f, 6.6f)
+                moveTo(6.6f, 17.4f)
+                lineTo(5.3f, 18.7f)
+            }
+        }
+    }
+
+    val AutoThemeMode: ImageVector by lazy {
+        vectorIcon("WesalAutoThemeMode") {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(12f, 3f)
+                arcTo(9f, 9f, 0f, true, false, 12f, 21f)
+                arcTo(9f, 9f, 0f, true, false, 12f, 3f)
+                close()
+                moveTo(12f, 3f)
+                verticalLineTo(21f)
+            }
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(12f, 5.5f)
+                arcTo(6.5f, 6.5f, 0f, false, true, 12f, 18.5f)
+                close()
+            }
+        }
+    }
+
     private inline fun vectorIcon(
         name: String,
         block: ImageVector.Builder.() -> Unit,

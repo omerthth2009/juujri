@@ -3,7 +3,7 @@ package com.example.data.notifications
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import com.example.MainActivity
+import com.example.data.ai.ensureAppCheckConfigured
 import com.example.data.firestore.FirestoreProvider
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
@@ -27,25 +27,23 @@ class CallNotificationActionReceiver : BroadcastReceiver() {
 
         when (intent.action) {
             WesalNotificationHelper.ACTION_ACCEPT_CALL -> {
+                // Accept actions now launch MainActivity directly via PendingIntent.getActivity;
+                // only clear the notification here if a legacy broadcast arrives.
                 WesalNotificationHelper.cancelCallNotification(appContext, callId)
-                val launchIntent = Intent(appContext, MainActivity::class.java).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                        Intent.FLAG_ACTIVITY_CLEAR_TOP
-                    putExtra(WesalNotificationHelper.EXTRA_CALL_ID, callId)
-                    putExtra(WesalNotificationHelper.EXTRA_AUTO_ACCEPT, true)
-                }
-                appContext.startActivity(launchIntent)
             }
 
             WesalNotificationHelper.ACTION_DECLINE_CALL -> {
                 WesalNotificationHelper.cancelCallNotification(appContext, callId)
+                ensureAppCheckConfigured(appContext)
                 if (FirebaseApp.getApps(appContext).isEmpty()) return
-                if (Firebase.auth.currentUser == null) return
+                val activeUid = Firebase.auth.currentUser?.uid ?: return
+                val expectedUid = intent.getStringExtra(WesalNotificationHelper.EXTRA_EXPECTED_UID)
+                if (!isExpectedAccountMatch(expectedUid = expectedUid, activeUid = activeUid)) return
                 val pendingResult = goAsync()
                 CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                     try {
                         withTimeoutOrNull(DECLINE_CALL_TIMEOUT_MS) {
+                            if (Firebase.auth.currentUser?.uid != activeUid) return@withTimeoutOrNull
                             runCatching {
                                 val db = FirestoreProvider.getReadyInstance(appContext)
                                 com.example.data.WesalAppContainer.getOrCreate(db, Firebase.auth)
@@ -67,6 +65,12 @@ class CallNotificationActionReceiver : BroadcastReceiver() {
         fun sanitizeCallId(raw: String?): String {
             val trimmed = raw?.trim().orEmpty()
             return if (VALID_CALL_ID_REGEX.matches(trimmed)) trimmed else ""
+        }
+
+        fun isExpectedAccountMatch(expectedUid: String?, activeUid: String?): Boolean {
+            if (activeUid.isNullOrBlank()) return false
+            if (expectedUid.isNullOrBlank()) return true
+            return expectedUid == activeUid
         }
     }
 }

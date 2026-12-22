@@ -10,6 +10,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -50,12 +51,23 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import com.example.R
 import com.example.data.media.PlaybackState
 import com.example.data.media.RecordedVoiceNote
+import com.example.ui.theme.LocalWesalReducedMotion
 import com.example.ui.theme.WesalDimens
 import com.example.ui.theme.WesalMotion
 import com.example.ui.theme.WesalThemeTokens
@@ -74,16 +86,23 @@ fun GlassRecordingBar(
     val tokens = WesalThemeTokens.colors
     val sendInteraction = remember { MutableInteractionSource() }
     val liveIntensity = ((amplitudes.lastOrNull() ?: 24L).toFloat() / 100f).coerceIn(0.15f, 1f)
-    val pulseTransition = rememberInfiniteTransition(label = "recDotPulse")
-    val recDotAlpha by pulseTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 0.25f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 650, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "recDotAlpha",
-    )
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val reducedMotion = LocalWesalReducedMotion.current
+    val shouldPulse = !isPaused && !reducedMotion && lifecycleState.isAtLeast(Lifecycle.State.STARTED)
+    val recDotAlphaState = if (shouldPulse) {
+        val pulseTransition = rememberInfiniteTransition(label = "recDotPulse")
+        pulseTransition.animateFloat(
+            initialValue = 1f,
+            targetValue = 0.25f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 650, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "recDotAlpha",
+        )
+    } else {
+        remember { androidx.compose.runtime.mutableFloatStateOf(if (isPaused) 0.35f else 1f) }
+    }
 
     Column(
         modifier = Modifier
@@ -130,7 +149,7 @@ fun GlassRecordingBar(
                         Box(
                             modifier = Modifier
                                 .size(7.dp)
-                                .graphicsLayer { alpha = if (isPaused) 0.35f else recDotAlpha }
+                                .graphicsLayer { alpha = if (isPaused) 0.35f else recDotAlphaState.value }
                                 .clip(CircleShape)
                                 .background(tokens.statusError),
                         )
@@ -357,9 +376,11 @@ fun MiniVoicePlayerBanner(
     onCycleSpeed: () -> Unit,
     onStop: () -> Unit,
     onOpenChat: (() -> Unit)? = null,
+    onSeek: ((Float) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val tokens = WesalThemeTokens.colors
+    val layoutDirection = LocalLayoutDirection.current
     val animProgress by animateFloatAsState(
         targetValue = playbackState.progress.coerceIn(0f, 1f),
         animationSpec = tween(durationMillis = WesalMotion.DurationInstant),
@@ -370,6 +391,7 @@ fun MiniVoicePlayerBanner(
             colors = listOf(tokens.accentSolid, tokens.accentInk)
         )
     }
+    val canSeek = onSeek != null && playbackState.durationMs > 0L
 
     Box(
         modifier = modifier
@@ -380,83 +402,158 @@ fun MiniVoicePlayerBanner(
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            IconButton(onClick = onTogglePlay, modifier = Modifier.size(WesalDimens.TouchMin)) {
-                Icon(
-                    imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (playbackState.isPlaying) "إيقاف مؤقت" else "تشغيل",
-                    tint = tokens.accentInk,
-                )
-            }
-            WesalRiveVoicePulse(
-                isRecording = false,
-                isPlaying = playbackState.isPlaying,
-                intensity = if (playbackState.isPlaying) 0.85f else 0.25f,
-                size = 24.dp,
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = playbackState.title.ifBlank { "رسالة صوتية" },
-                    style = MaterialTheme.typography.labelLarge,
-                    color = tokens.inkPrimary,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "${formatDurationMillis(playbackState.positionMs)} / ${formatDurationMillis(playbackState.durationMs)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = tokens.inkSecondary,
-                )
-            }
-            Box(
                 modifier = Modifier
-                    .defaultMinSize(minWidth = WesalDimens.TouchMin, minHeight = WesalDimens.TouchMin)
-                    .clip(RoundedCornerShape(WesalDimens.RadiusSm))
-                    .clickable(onClick = onCycleSpeed),
-                contentAlignment = Alignment.Center,
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Surface(
-                    shape = RoundedCornerShape(WesalDimens.RadiusXs),
-                    color = tokens.surfaceInput,
-                    modifier = Modifier.border(WesalDimens.HairlineWidth, tokens.borderHairline, RoundedCornerShape(WesalDimens.RadiusXs)),
+                IconButton(
+                    onClick = onTogglePlay,
+                    modifier = Modifier
+                        .size(WesalDimens.TouchMin)
+                        .testTag("mini_player_toggle_button"),
                 ) {
+                    Icon(
+                        imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (playbackState.isPlaying) "إيقاف مؤقت" else "تشغيل",
+                        tint = tokens.accentInk,
+                    )
+                }
+                WesalRiveVoicePulse(
+                    isRecording = false,
+                    isPlaying = playbackState.isPlaying,
+                    intensity = if (playbackState.isPlaying) 0.85f else 0.25f,
+                    size = 24.dp,
+                )
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = playbackState.speedLabel(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = tokens.accentInk,
+                        text = playbackState.title.ifBlank { "رسالة صوتية" },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = tokens.inkPrimary,
                         fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "${formatDurationMillis(playbackState.positionMs)} / ${formatDurationMillis(playbackState.durationMs)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.inkSecondary,
+                    )
+                }
+                if (canSeek) {
+                    val seekBackDesc = stringResource(id = R.string.voice_seek_back)
+                    val seekForwardDesc = stringResource(id = R.string.voice_seek_forward)
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = WesalDimens.TouchMin, minHeight = WesalDimens.TouchMin)
+                            .clip(RoundedCornerShape(WesalDimens.RadiusSm))
+                            .clickable {
+                                val nextMs = (playbackState.positionMs - 5_000L).coerceAtLeast(0L)
+                                onSeek.invoke((nextMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f))
+                            }
+                            .semantics { contentDescription = seekBackDesc }
+                            .testTag("mini_player_skip_back_button"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "-5s",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.inkSecondary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = WesalDimens.TouchMin, minHeight = WesalDimens.TouchMin)
+                            .clip(RoundedCornerShape(WesalDimens.RadiusSm))
+                            .clickable {
+                                val nextMs = (playbackState.positionMs + 5_000L).coerceAtMost(playbackState.durationMs)
+                                onSeek.invoke((nextMs.toFloat() / playbackState.durationMs.toFloat()).coerceIn(0f, 1f))
+                            }
+                            .semantics { contentDescription = seekForwardDesc }
+                            .testTag("mini_player_skip_forward_button"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "+5s",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.inkSecondary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .defaultMinSize(minWidth = WesalDimens.TouchMin, minHeight = WesalDimens.TouchMin)
+                        .clip(RoundedCornerShape(WesalDimens.RadiusSm))
+                        .clickable(onClick = onCycleSpeed)
+                        .testTag("mini_player_speed_button"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(WesalDimens.RadiusXs),
+                        color = tokens.surfaceInput,
+                        modifier = Modifier.border(WesalDimens.HairlineWidth, tokens.borderHairline, RoundedCornerShape(WesalDimens.RadiusXs)),
+                    ) {
+                        Text(
+                            text = playbackState.speedLabel(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.accentInk,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onStop,
+                    modifier = Modifier
+                        .size(WesalDimens.TouchMin)
+                        .testTag("mini_player_close_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "إغلاق المشغل",
+                        tint = tokens.inkSecondary,
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
-            IconButton(onClick = onStop, modifier = Modifier.size(WesalDimens.TouchMin)) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "إغلاق المشغل",
-                    tint = tokens.inkSecondary,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(2.5.dp)
-                .background(tokens.borderSubtle),
-        ) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(animProgress)
-                    .height(2.5.dp)
-                    .background(progressBrush),
-            )
-        }
+                    .fillMaxWidth()
+                    .height(if (canSeek) 14.dp else 3.dp)
+                    .then(
+                        if (canSeek) {
+                            Modifier.pointerInput(playbackState.playingMessageId, layoutDirection) {
+                                detectTapGestures { offset ->
+                                    val w = size.width.toFloat().coerceAtLeast(1f)
+                                    val raw = (offset.x / w).coerceIn(0f, 1f)
+                                    val fraction = if (layoutDirection == LayoutDirection.Rtl) 1f - raw else raw
+                                    onSeek.invoke(fraction)
+                                }
+                            }
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .testTag("mini_player_seek_track"),
+                contentAlignment = Alignment.BottomStart,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .background(tokens.borderSubtle),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(animProgress)
+                            .height(3.dp)
+                            .background(progressBrush),
+                    )
+                }
+            }
         }
     }
 }

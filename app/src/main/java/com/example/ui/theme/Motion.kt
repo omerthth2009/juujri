@@ -5,9 +5,11 @@ import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.TweenSpec
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -19,8 +21,51 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntOffset
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.navigation.NavBackStackEntry
+import com.example.performance.WesalMemoryProfile
+
+/**
+ * Provides whether motion should be reduced based on system animator scale,
+ * low-RAM device tier, or power saver mode.
+ */
+val LocalWesalReducedMotion = staticCompositionLocalOf { false }
+
+/**
+ * Evaluates and refreshes reduced-motion state whenever the host lifecycle resumes
+ * so toggling "Remove animations" or Battery Saver updates motion immediately.
+ */
+@Composable
+fun rememberWesalReducedMotion(): Boolean {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var reduced by remember(context) {
+        mutableStateOf(WesalMemoryProfile.shouldReduceContinuousAnimations(context))
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME || event == Lifecycle.Event.ON_START) {
+                reduced = WesalMemoryProfile.shouldReduceContinuousAnimations(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    return reduced
+}
 
 /**
  * Centralized motion & choreography system for Wesal.
@@ -169,4 +214,36 @@ object WesalMotion {
             animationSpec = snappySpring(),
             initialOffsetY = { it / 4 },
         ) + fadeIn(tween(DurationFast, easing = StandardEasing))
+
+    // Top-overlay incoming call / voice banner reveal
+    val incomingBannerEnter: EnterTransition
+        get() = slideInVertically(
+            animationSpec = snappySpring(),
+            initialOffsetY = { -it },
+        ) + fadeIn(tween(DurationNormal, easing = StandardEasing))
+
+    val incomingBannerExit: ExitTransition
+        get() = slideOutVertically(
+            animationSpec = tween(DurationFast, easing = ExitEasing),
+            targetOffsetY = { -it },
+        ) + fadeOut(tween(DurationInstant, easing = ExitEasing))
+
+    // Reduced-motion navigation transitions (zero translation, brief or instant fade)
+    val reducedScreenEnter: AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition = {
+        fadeIn(tween(DurationInstant, easing = StandardEasing))
+    }
+
+    val reducedScreenExit: AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition = {
+        fadeOut(tween(DurationInstant, easing = ExitEasing))
+    }
+
+    // Shared LazyColumn / LazyRow item animation specs
+    fun itemFadeInSpec(reducedMotion: Boolean): FiniteAnimationSpec<Float> =
+        if (reducedMotion) snap() else tween(durationMillis = DurationFast, easing = StandardEasing)
+
+    fun itemPlacementSpec(reducedMotion: Boolean): FiniteAnimationSpec<IntOffset> =
+        if (reducedMotion) snap() else snappySpring()
+
+    fun itemFadeOutSpec(reducedMotion: Boolean): FiniteAnimationSpec<Float> =
+        if (reducedMotion) snap() else tween(durationMillis = DurationInstant, easing = ExitEasing)
 }

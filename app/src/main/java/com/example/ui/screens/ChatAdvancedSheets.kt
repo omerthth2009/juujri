@@ -310,7 +310,7 @@ fun ScheduleMessageDialog(
     var validationError by remember { mutableStateOf<String?>(null) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
-    val previewFmt = remember { SimpleDateFormat("EEE d MMM • hh:mm a", Locale("ar")) }
+    val previewFmt = remember { SimpleDateFormat("EEE d MMM • hh:mm a", Locale.forLanguageTag("ar")) }
 
     Dialog(onDismissRequest = onDismiss) {
         FrostedGlassSurface(
@@ -500,7 +500,7 @@ fun ScheduledQueueSheet(
     onDismiss: () -> Unit,
 ) {
     val glass = LocalWesalColors.current
-    val fmt = remember { SimpleDateFormat("dd MMM • hh:mm a", Locale("ar")) }
+    val fmt = remember { SimpleDateFormat("dd MMM • hh:mm a", Locale.forLanguageTag("ar")) }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = glass.glassHigh,

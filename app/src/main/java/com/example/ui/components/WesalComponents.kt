@@ -4,11 +4,13 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -49,7 +51,6 @@ import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -73,7 +74,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -103,7 +103,11 @@ import coil.request.ImageRequest
 import com.example.data.media.MediaCompressor
 import com.example.data.model.AvatarFramePreset
 import com.example.ui.theme.AvatarPalette
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import com.example.ui.theme.LocalWesalColors
+import com.example.ui.theme.LocalWesalReducedMotion
 import com.example.ui.theme.WallpaperPreset
 import com.example.ui.theme.WesalDimens
 import com.example.ui.theme.WesalMotion
@@ -112,24 +116,31 @@ import com.google.firebase.Timestamp
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
-import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
+/**
+ * Reusable Aurora Glass Jetpack Compose UI components and tactile interaction modifiers.
+ *
+ * Package `com.example.ui.components` provides accessible avatars, glass surfaces, banners,
+ * message media renderers, and interactive visual effects built atop `com.example.ui.theme`.
+ */
 fun Modifier.wesalPressScale(
     interactionSource: MutableInteractionSource,
     pressedScale: Float = WesalMotion.PressScaleButton,
 ): Modifier = composed {
+    val reducedMotion = LocalWesalReducedMotion.current
+    if (reducedMotion) return@composed this
     val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = if (isPressed) pressedScale else 1f,
         animationSpec = WesalMotion.tactileSpring(),
         label = "wesalPressScale",
     )
     this.graphicsLayer {
-        scaleX = scale
-        scaleY = scale
+        val s = scaleState.value
+        scaleX = s
+        scaleY = s
     }
 }
 
@@ -157,10 +168,10 @@ fun AuroraGlassBackground(
             .background(baseColor),
     ) {
         WesalMirageAuroraLayer(
-            primaryGlow = glass.orbViolet.copy(alpha = if (isDark) 0.55f else 0.72f),
-            secondaryGlow = glass.orbBlue.copy(alpha = if (isDark) 0.45f else 0.68f),
+            primaryGlow = glass.orbViolet.copy(alpha = if (isDark) 0.78f else 0.90f),
+            secondaryGlow = glass.orbBlue.copy(alpha = if (isDark) 0.68f else 0.85f),
             tertiaryGlow = baseColor,
-            intensity = if (isDark) 0.36f else 0.42f,
+            intensity = if (isDark) 0.74f else 0.85f,
             modifier = Modifier.matchParentSize(),
         )
         content()
@@ -358,11 +369,12 @@ fun FloatingGlassBottomDock(
                 .clip(dockShape)
                 .border(BorderStroke(1.dp, borderBrush), dockShape),
         ) {
+            val hasLiveBlur = LocalWesalSky.current != null && !LocalWesalInsideSkySource.current && isWesalNativeGpuSafe()
             Box(
                 modifier = Modifier
                     .matchParentSize()
                     .wesalBackdropBlur(radius = 24, tintColor = dockContainerColor)
-                    .background(dockContainerColor)
+                    .then(if (hasLiveBlur) Modifier else Modifier.background(dockContainerColor))
                     .drawWithCache {
                         val sheen = Brush.verticalGradient(
                             colors = listOf(rimHighlight, Color.Transparent),
@@ -618,7 +630,10 @@ fun WesalAvatar(
             contentAlignment = Alignment.Center,
         ) {
             val bmp = avatarBitmap
-            val cleanPhotoUrl = photoUrl?.trim()?.takeIf { it.isNotEmpty() }
+            val cleanPhotoUrl = photoUrl?.trim()?.takeIf {
+                it.startsWith("https://", ignoreCase = true) ||
+                    it.startsWith("http://", ignoreCase = true)
+            }
             val fallbackContent: @Composable () -> Unit = {
                 if (bmp != null) {
                     Image(
@@ -656,11 +671,13 @@ fun WesalAvatar(
                 )
             } else if (cleanPhotoUrl != null) {
                 val context = LocalContext.current
+                val reducedMotion = LocalWesalReducedMotion.current
                 SubcomposeAsyncImage(
-                    model = remember(cleanPhotoUrl) {
+                    model = remember(cleanPhotoUrl, avatarDecodeMaxPx, reducedMotion) {
                         ImageRequest.Builder(context)
                             .data(cleanPhotoUrl)
-                            .crossfade(true)
+                            .size(avatarDecodeMaxPx)
+                            .crossfade(!reducedMotion)
                             .build()
                     },
                     contentDescription = name,
@@ -773,15 +790,23 @@ fun ChatAuroraWallpaper(
 ) {
     val tokens = WesalThemeTokens.colors
     val glass = LocalWesalColors.current
-    val primaryBase = remember(preset, tokens.canvasBase, tokens.isDark) {
-        if (tokens.isDark == preset.isDarkWallpaper) preset.primaryTint else tokens.canvasBase
+    val primaryBase = if (tokens.isDark && !preset.isDarkWallpaper) preset.darkPrimaryTint else preset.primaryTint
+    val secondaryBase = if (tokens.isDark && !preset.isDarkWallpaper) preset.darkSecondaryTint else preset.secondaryTint
+    val accentOrb1 = if (preset.isDarkWallpaper && !tokens.isDark) {
+        com.example.ui.theme.AppAccentPalette.SOFT_DARK_GLASS.orbViolet
+    } else {
+        glass.orbViolet
     }
-    val secondaryBase = remember(preset, tokens.surfaceBase, tokens.isDark) {
-        if (tokens.isDark == preset.isDarkWallpaper) preset.secondaryTint else tokens.surfaceBase
+    val accentOrb2 = if (preset.isDarkWallpaper && !tokens.isDark) {
+        com.example.ui.theme.AppAccentPalette.SOFT_DARK_GLASS.orbBlue
+    } else {
+        glass.orbBlue
     }
-    val accentOrb1 = glass.orbViolet
-    val accentOrb2 = glass.orbBlue
-    val glowAlpha = (preset.patternAlpha * 3.8f).coerceIn(0.10f, 0.28f)
+    val glowAlpha = if (tokens.isDark) {
+        (preset.patternAlpha * 5.2f).coerceIn(0.24f, 0.48f)
+    } else {
+        (preset.patternAlpha * 4.5f).coerceIn(0.20f, 0.42f)
+    }
 
     Box(
         modifier = modifier
@@ -816,17 +841,24 @@ fun AnimatedTypingDots(
     color: Color = WesalThemeTokens.colors.accentInk,
     modifier: Modifier = Modifier,
 ) {
-    val transition = rememberInfiniteTransition(label = "typingDots")
-    val dotOffsets = List(3) { index ->
-        transition.animateFloat(
-            initialValue = 0f,
-            targetValue = -3.2f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 460, delayMillis = index * 130, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse,
-            ),
-            label = "dot$index",
-        )
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val reducedMotion = LocalWesalReducedMotion.current
+    val shouldAnimate = lifecycleState.isAtLeast(Lifecycle.State.STARTED) && !reducedMotion
+    val dotOffsets = if (shouldAnimate) {
+        val transition = rememberInfiniteTransition(label = "typingDots")
+        List(3) { index ->
+            transition.animateFloat(
+                initialValue = 0f,
+                targetValue = -3.2f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 460, delayMillis = index * 130, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "dot$index",
+            )
+        }
+    } else {
+        remember { List(3) { mutableFloatStateOf(0f) } }
     }
     Row(
         modifier = modifier,
@@ -1104,22 +1136,31 @@ fun GlassSkeletonList(
     modifier: Modifier = Modifier,
 ) {
     val tokens = WesalThemeTokens.colors
-    val transition = rememberInfiniteTransition(label = "skeletonShimmer")
-    val shimmerAlpha by transition.animateFloat(
-        initialValue = if (tokens.isDark) 0.12f else 0.08f,
-        targetValue = if (tokens.isDark) 0.26f else 0.18f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(WesalMotion.DurationShimmer, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "skeletonAlpha",
-    )
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val reducedMotion = LocalWesalReducedMotion.current
+    val shouldAnimate = lifecycleState.isAtLeast(Lifecycle.State.STARTED) && !reducedMotion
+    val minAlpha = if (tokens.isDark) 0.12f else 0.08f
+    val maxAlpha = if (tokens.isDark) 0.26f else 0.18f
+    val shimmerAlphaState = if (shouldAnimate) {
+        val transition = rememberInfiniteTransition(label = "skeletonShimmer")
+        transition.animateFloat(
+            initialValue = minAlpha,
+            targetValue = maxAlpha,
+            animationSpec = infiniteRepeatable(
+                animation = tween(WesalMotion.DurationShimmer, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "skeletonAlpha",
+        )
+    } else {
+        remember(tokens.isDark) { mutableFloatStateOf((minAlpha + maxAlpha) * 0.5f) }
+    }
     val baseColor = tokens.inkMuted
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .graphicsLayer { alpha = shimmerAlpha * 4.2f },
+            .graphicsLayer { alpha = (shimmerAlphaState.value * 4.2f).coerceIn(0.35f, 1f) },
     ) {
         repeat(count) { idx ->
             Row(
@@ -1163,7 +1204,7 @@ fun GlassSkeletonList(
 }
 
 private object WesalDateFormatters {
-    private val arabicLocale = Locale("ar")
+    private val arabicLocale = Locale.forLanguageTag("ar")
     private val timeShortTl = ThreadLocal.withInitial { SimpleDateFormat("hh:mm a", arabicLocale) }
     private val dayMonthTl = ThreadLocal.withInitial { SimpleDateFormat("dd/MM", arabicLocale) }
     private val dateMonthTl = ThreadLocal.withInitial { SimpleDateFormat("d MMMM", arabicLocale) }

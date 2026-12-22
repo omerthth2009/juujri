@@ -73,7 +73,7 @@ class BackendDiagnosticRegressionTest {
     }
 
     @Test
-    fun `configureAppCheck uses registered debug token in debug builds when intent extra is absent`() {
+    fun `configureAppCheck uses BuildConfig debug token in debug builds when intent extra is absent`() {
         com.example.data.ai.resetAppCheckForTest()
         val persistenceKey = FirebaseApp.getInstance().persistenceKey
         appContext.getSharedPreferences(
@@ -87,7 +87,8 @@ class BackendDiagnosticRegressionTest {
             appContext,
             persistenceKey,
         )
-        assertEquals("172254ff-b851-49ae-a0bc-0b48680d696f", storageHelper.retrieveDebugSecret())
+        val expected = BuildConfig.FIREBASE_APPCHECK_DEBUG_TOKEN.trim().takeIf { it.isNotEmpty() }
+        assertEquals(expected, storageHelper.retrieveDebugSecret())
         val provider = com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
             .getInstance()
             .create(FirebaseApp.getInstance())

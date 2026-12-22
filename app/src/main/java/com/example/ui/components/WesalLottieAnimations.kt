@@ -45,7 +45,8 @@ fun WesalLottieLoadingIndicator(
     secondaryColor: Color = WesalThemeTokens.colors.accentInk,
 ) {
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    val isLifecyclePlaying = lifecycleState.isAtLeast(Lifecycle.State.STARTED)
+    val reducedMotion = com.example.ui.theme.LocalWesalReducedMotion.current
+    val isLifecyclePlaying = !reducedMotion && lifecycleState.isAtLeast(Lifecycle.State.STARTED)
     val composition by rememberLottieComposition(
         LottieCompositionSpec.RawRes(R.raw.lottie_wesal_loading)
     )
@@ -104,15 +105,18 @@ fun WesalLottieSuccessBadge(
     triggerKey: Any = Unit,
     onAnimationFinished: (() -> Unit)? = null,
 ) {
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val reducedMotion = com.example.ui.theme.LocalWesalReducedMotion.current
     val composition by rememberLottieComposition(
         LottieCompositionSpec.RawRes(R.raw.lottie_wesal_success)
     )
-    val progress by animateLottieCompositionAsState(
+    val animatedProgress by animateLottieCompositionAsState(
         composition = composition,
         iterations = 1,
-        isPlaying = true,
+        isPlaying = !reducedMotion && lifecycleState.isAtLeast(Lifecycle.State.STARTED),
         restartOnPlay = true,
     )
+    val progress = if (reducedMotion) 1f else animatedProgress
     val accentArgb = accentColor.toArgb()
     val checkArgb = checkColor.toArgb()
     val dynamicProperties = rememberLottieDynamicProperties(
@@ -162,7 +166,8 @@ fun WesalLottieChatLoadingBadge(
     dotColor: Color = WesalThemeTokens.colors.accentInk,
 ) {
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    val isLifecyclePlaying = lifecycleState.isAtLeast(Lifecycle.State.STARTED)
+    val reducedMotion = com.example.ui.theme.LocalWesalReducedMotion.current
+    val isLifecyclePlaying = !reducedMotion && lifecycleState.isAtLeast(Lifecycle.State.STARTED)
     val composition by rememberLottieComposition(
         LottieCompositionSpec.RawRes(R.raw.lottie_wesal_chat_loading)
     )

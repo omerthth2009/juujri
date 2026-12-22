@@ -2,9 +2,9 @@ package com.example.ui.components
 
 import android.content.Intent
 import android.net.Uri
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -140,34 +140,39 @@ fun LocationMapPreviewBox(
         val boxH = maxHeight
 
         // Topological grid backdrop visible offline or while OSM tile loads
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            drawRect(
-                brush = Brush.linearGradient(
-                    colors = listOf(mapBase, mapMid, mapBase)
-                )
-            )
-            val stepX = size.width / 8f
-            val stepY = size.height / 5f
-            val gridColor = Color.White.copy(alpha = if (tokens.isDark) 0.06f else 0.16f)
-            for (i in 1..7) {
-                drawLine(gridColor, Offset(stepX * i, 0f), Offset(stepX * i, size.height), strokeWidth = 1.2f)
-            }
-            for (j in 1..4) {
-                drawLine(gridColor, Offset(0f, stepY * j), Offset(size.width, stepY * j), strokeWidth = 1.2f)
-            }
-            drawLine(
-                color = primaryColor.copy(alpha = 0.28f),
-                start = Offset(0f, size.height * 0.78f),
-                end = Offset(size.width, size.height * 0.22f),
-                strokeWidth = 6f,
-            )
-            drawLine(
-                color = roadMinor,
-                start = Offset(size.width * 0.22f, 0f),
-                end = Offset(size.width * 0.68f, size.height),
-                strokeWidth = 4f,
-            )
-        }
+        val gridAlpha = if (tokens.isDark) 0.06f else 0.16f
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawWithCache {
+                    val bgBrush = Brush.linearGradient(colors = listOf(mapBase, mapMid, mapBase))
+                    val stepX = size.width / 8f
+                    val stepY = size.height / 5f
+                    val gridColor = Color.White.copy(alpha = gridAlpha)
+                    val majorRoadColor = primaryColor.copy(alpha = 0.28f)
+                    onDrawBehind {
+                        drawRect(brush = bgBrush)
+                        for (i in 1..7) {
+                            drawLine(gridColor, Offset(stepX * i, 0f), Offset(stepX * i, size.height), strokeWidth = 1.2f)
+                        }
+                        for (j in 1..4) {
+                            drawLine(gridColor, Offset(0f, stepY * j), Offset(size.width, stepY * j), strokeWidth = 1.2f)
+                        }
+                        drawLine(
+                            color = majorRoadColor,
+                            start = Offset(0f, size.height * 0.78f),
+                            end = Offset(size.width, size.height * 0.22f),
+                            strokeWidth = 6f,
+                        )
+                        drawLine(
+                            color = roadMinor,
+                            start = Offset(size.width * 0.22f, 0f),
+                            end = Offset(size.width * 0.68f, size.height),
+                            strokeWidth = 4f,
+                        )
+                    }
+                },
+        )
 
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
             Box(modifier = Modifier.fillMaxSize()) {
