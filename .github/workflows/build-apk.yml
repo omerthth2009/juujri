@@ -29,11 +29,13 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Accept Android SDK licenses and install required packages
+      - name: Set up Android SDK and accept licenses
         run: |
+          export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"
+          export ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          echo "ANDROID_HOME=$ANDROID_HOME"
+
           mkdir -p "$ANDROID_SDK_ROOT/licenses"
           echo "8933bad161af4178b1185d1a37fbf41ea5269c55" > "$ANDROID_SDK_ROOT/licenses/android-sdk-license"
           echo "d56f5187479451eabf01fb78af6dfcb139a648b0" >> "$ANDROID_SDK_ROOT/licenses/android-sdk-license"
@@ -41,8 +43,9 @@ jobs:
           echo "84831b94096465918efb32268f3b4824b1256ae0" >> "$ANDROID_SDK_ROOT/licenses/android-sdk-license"
           echo "84831b94096465918efb32268f3b4824b1256ae0" > "$ANDROID_SDK_ROOT/licenses/android-sdk-preview-license"
 
-          yes | sdkmanager --licenses
-          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+          export PATH="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin:$ANDROID_SDK_ROOT/platform-tools:$PATH"
+          yes | sdkmanager --licenses || true
+          sdkmanager --install "platforms;android-36" "build-tools;36.0.0"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
