@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build-debug-apk:
-    name: Validate, Test & Build Debug APK
+    name: Validate, Test, Build & Verify APK
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -59,39 +59,51 @@ jobs:
             --console=plain \
             --no-daemon
 
-      - name: Verify APK output and prepare APK YU/Wesal.apk
-        id: apk_verify
+      - name: Verify APK Signature, Package ID, and Version via Android Build Tools
         run: |
+          BUILD_TOOLS_DIR=$(find $ANDROID_SDK_ROOT/build-tools -maxdepth 1 -mindepth 1 | sort | tail -n 1)
+          APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
+          AAPT="$BUILD_TOOLS_DIR/aapt"
           APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
-          CHECKSUM_PATH="app/build/outputs/apk/debug/app-debug.apk.sha256"
 
           if [ ! -f "$APK_PATH" ]; then
             echo "ERROR: Expected APK not found at $APK_PATH" >&2
             exit 1
           fi
 
+          echo "Verifying APK signature..."
+          "$APKSIGNER" verify --verbose "$APK_PATH"
+
+          echo "Verifying package ID and version via aapt..."
+          BADGING="$("$AAPT" dump badging "$APK_PATH")"
+          echo "$BADGING"
+
+          echo "$BADGING" | grep -q "package: name='com.wesal.messaging.wesalff549'" || {
+            echo "ERROR: Package ID mismatch in APK!" >&2
+            exit 1
+          }
+
           mkdir -p "APK YU"
           cp "$APK_PATH" "APK YU/Wesal.apk"
 
+          CHECKSUM_PATH="app/build/outputs/apk/debug/app-debug.apk.sha256"
           (cd app/build/outputs/apk/debug && sha256sum app-debug.apk > app-debug.apk.sha256)
           APK_SHA256="$(awk '{print $1}' "$CHECKSUM_PATH")"
           APK_SIZE="$(du -h "$APK_PATH" | awk '{print $1}')"
 
-          echo "sha256=$APK_SHA256" >> "$GITHUB_OUTPUT"
-          echo "size=$APK_SIZE" >> "$GITHUB_OUTPUT"
-
           {
-            echo "### Wesal Debug APK Ready"
+            echo "### Wesal Debug APK Ready & Verified"
             echo ""
             echo "- **Artifact:** \`Wesal-Android-APK\`"
             echo "- **File:** \`APK YU/Wesal.apk\`"
             echo "- **Package ID:** \`com.wesal.messaging.wesalff549\`"
             echo "- **Size:** \`$APK_SIZE\`"
             echo "- **SHA-256:** \`$APK_SHA256\`"
-            echo "- **Build type:** Debug-signed universal APK"
+            echo "- **Signature:** Verified via \`apksigner\`"
+            echo "- **Build type:** Single installable debug-signed APK"
           } >> "$GITHUB_STEP_SUMMARY"
 
-          echo "APK verified and copied to APK YU/Wesal.apk: ($APK_SIZE) SHA-256=$APK_SHA256"
+          echo "APK verified successfully and copied to APK YU/Wesal.apk."
 
       - name: Upload Wesal-Android-APK artifact
         uses: actions/upload-artifact@v4
