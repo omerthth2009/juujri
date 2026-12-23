@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Wesal.apk Offline Reconstructor (18 Parts)</title>
+  <title>Wesal.apk Offline Reconstructor (File Picker)</title>
   <style>
     :root {
       color-scheme: dark;
@@ -59,17 +59,18 @@
       padding: 10px;
       word-break: break-all;
       color: #cbd5e1;
+      margin-top: 8px;
     }
     .btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
       width: 100%;
-      min-height: 48px;
+      min-height: 50px;
       padding: 10px 14px;
       border-radius: 11px;
       border: none;
-      font-size: 0.96rem;
+      font-size: 0.98rem;
       font-weight: 700;
       cursor: pointer;
       text-decoration: none;
@@ -94,16 +95,47 @@
     .btn-download {
       background: var(--ok);
       color: #041d0c;
-      margin-top: 10px;
       min-height: 54px;
-      font-size: 1.05rem;
+      font-size: 1.03rem;
     }
     .btn-sm {
       width: auto;
-      min-height: 40px;
-      padding: 6px 12px;
-      font-size: 0.85rem;
+      min-height: 44px;
+      padding: 6px 14px;
+      font-size: 0.86rem;
       border-radius: 9px;
+    }
+    .file-btn {
+      position: relative;
+      overflow: hidden;
+      margin-top: 8px;
+    }
+    .file-btn input[type="file"] {
+      position: absolute;
+      inset: 0;
+      opacity: 0;
+      width: 100%;
+      height: 100%;
+      cursor: pointer;
+      font-size: 100px;
+    }
+    .file-btn.busy {
+      opacity: 0.55;
+      pointer-events: none;
+    }
+    .btn-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-top: 10px;
+    }
+    .bar-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+      flex-wrap: wrap;
     }
     progress {
       width: 100%;
@@ -124,104 +156,56 @@
     .status.ok { border-color: var(--ok); color: #bbf7d0; }
     .status.warn { border-color: var(--warn); color: #fde68a; }
     .status.err { border-color: var(--err); color: #fecaca; }
-
-    .part-card {
+    .part-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .part-row {
       background: var(--card2);
       border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 12px;
-      margin-top: 10px;
+      border-radius: 10px;
+      padding: 10px 12px;
     }
-    .part-card.verified {
-      border-color: var(--ok);
-    }
-    .part-card.error {
-      border-color: var(--err);
-    }
+    .part-row.verified { border-color: var(--ok); }
+    .part-row.error { border-color: var(--err); }
+    .part-row.reading { border-color: var(--accent); }
     .part-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      flex-wrap: wrap;
-      margin-bottom: 8px;
     }
     .part-title {
       font-weight: 700;
-      font-size: 0.94rem;
+      font-size: 0.9rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     }
     .badge {
-      font-size: 0.76rem;
+      font-size: 0.75rem;
       font-weight: 700;
-      padding: 3px 8px;
+      padding: 3px 9px;
       border-radius: 999px;
       background: #1e293b;
       color: var(--muted);
+      white-space: nowrap;
     }
-    .badge.ok {
-      background: rgba(34, 197, 94, 0.18);
-      color: #86efac;
-    }
-    .badge.err {
-      background: rgba(239, 68, 68, 0.18);
-      color: #fca5a5;
-    }
-    .part-actions {
-      display: flex;
-      gap: 8px;
-      flex-wrap: wrap;
-      margin-bottom: 8px;
-    }
-    textarea.part-input {
-      width: 100%;
-      min-height: 68px;
-      padding: 8px 10px;
-      border-radius: 9px;
-      border: 1px solid var(--border);
-      background: #060b14;
-      color: var(--text);
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.8rem;
-      resize: vertical;
-    }
-    textarea.part-input.hidden-input {
-      display: none;
-    }
+    .badge.ok { background: rgba(34, 197, 94, 0.18); color: #86efac; }
+    .badge.reading { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; }
+    .badge.err { background: rgba(239, 68, 68, 0.18); color: #fca5a5; }
     .part-msg {
-      margin-top: 6px;
-      font-size: 0.8rem;
+      margin-top: 4px;
+      font-size: 0.79rem;
       color: var(--muted);
       word-break: break-word;
     }
     .part-msg.ok { color: #86efac; }
     .part-msg.err { color: #fca5a5; }
-    .sticky-bar {
-      position: sticky;
-      top: 8px;
-      z-index: 10;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-    }
-    details {
-      margin-top: 4px;
-    }
-    summary {
-      cursor: pointer;
-      font-weight: 600;
-      color: var(--accent);
-      font-size: 0.9rem;
-    }
-    label.file-btn {
-      position: relative;
-      overflow: hidden;
-      margin-top: 10px;
-    }
-    input[type="file"] {
-      position: absolute;
-      inset: 0;
-      opacity: 0;
-      width: 100%;
-      height: 100%;
-      cursor: pointer;
+    .note {
+      font-size: 0.82rem;
+      color: var(--muted);
+      margin-top: 8px;
     }
   </style>
 </head>
@@ -230,49 +214,48 @@
     <div class="card">
       <h1>Wesal.apk Offline Reconstructor / إعادة تجميع Wesal.apk</h1>
       <p>
-        100% offline in your phone browser. Paste all 18 Base64 parts (<code>part_001.txt</code> … <code>part_018.txt</code>) in order.
-        Each part is decoded directly into a single binary buffer to keep phone memory low, verified against its exact SHA-256, and unlocked for download only after the full APK SHA-256 matches.
+        100% offline in Android Chrome using the native File API — no clipboard needed.
+        Select all 18 files (<code>part_001.txt</code> … <code>part_018.txt</code>) at once, or add them in smaller batches.
+        Files are read and decoded one at a time directly into a single binary buffer to stay lightweight on phone memory.
       </p>
       <div class="meta">
         File: <strong>Wesal.apk</strong> | Package: <strong>com.wesal.messaging.wesalff549</strong><br />
-        Expected Size: <strong>53,789,106 bytes</strong> (18 parts)<br />
+        Expected Size: <strong>53,789,106 bytes</strong> (18 parts, 71,718,808 Base64 bytes)<br />
         Expected SHA-256: <span id="expectedHash">b94a55f1ae4615a716bd031b20cc04d3e2f85dd51b2581890645b555d2e1791d</span>
       </div>
     </div>
 
-    <div class="card sticky-bar">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+    <div class="card">
+      <div class="bar-row">
         <strong>Progress / التقدم: <span id="partsCounter">0 / 18</span> parts verified</strong>
-        <button id="clearAllBtn" class="btn btn-secondary btn-sm" type="button">Reset All</button>
+        <button id="clearAllBtn" class="btn btn-secondary btn-sm" type="button">Reset</button>
       </div>
       <progress id="progressBar" value="0" max="100"></progress>
-      <div style="margin-top:10px;">
-        <button id="verifyBuildBtn" class="btn btn-primary" type="button" disabled>
-          Verify SHA-256 &amp; Unlock Download (0 / 18)
+
+      <div class="btn-stack">
+        <label id="pickerLabel" class="btn btn-primary file-btn" for="partsPicker">
+          Select part_001.txt – part_018.txt / اختر ملفات الأجزاء الـ 18
+          <input id="partsPicker" type="file" multiple accept=".txt,text/plain" />
+        </label>
+
+        <button id="verifyBuildBtn" class="btn btn-secondary" type="button" disabled>
+          Verify Full APK SHA-256 (0 / 18)
         </button>
+
         <a id="downloadLink" class="btn btn-download" download="Wesal.apk" href="#" aria-disabled="true">
           Download Wesal.apk (Locked until SHA-256 verified)
         </a>
       </div>
-      <div id="statusBox" class="status">Paste each part from APK_TRANSFER/ into its matching box below (01 to 18).</div>
+
+      <div id="statusBox" class="status">Tap "Select part_001.txt – part_018.txt" and pick all 18 files together (or in batches). You can safely include manifest files — non-part files are ignored.</div>
+      <div class="note">
+        Tip / ملاحظة: On Android, if you extracted the 3 ZIP archives into separate folders, simply tap the picker button again to add the next batch until all 18 parts show <strong>Verified ✓</strong>.
+      </div>
     </div>
 
     <div class="card">
-      <h2>18 Numbered Part Inputs (Paste Mode) / حقول اللصق المرقمة (1 – 18)</h2>
-      <p>
-        Open <code>APK_TRANSFER/part_001.txt</code> … <code>part_018.txt</code> in AI Studio, copy each file's text, and paste it into its matching numbered box (or tap <strong>Paste</strong>). Each box immediately checks order &amp; SHA-256 and frees the text string from RAM.
-      </p>
-      <div id="partsContainer"></div>
-    </div>
-
-    <div class="card">
-      <details>
-        <summary>Optional: Load .txt Files Directly Instead of Pasting (If Exported)</summary>
-        <label class="btn btn-secondary file-btn" for="partsPicker">
-          Select part_001.txt – part_018.txt Files
-          <input id="partsPicker" type="file" multiple accept=".txt,text/plain" />
-        </label>
-      </details>
+      <h2>Part Verification Status / حالة التحقق من الأجزاء (01 – 18)</h2>
+      <div id="partsList" class="part-list"></div>
     </div>
   </div>
 
@@ -282,9 +265,8 @@
       const EXPECTED_SIZE = 53789106;
       const EXPECTED_SHA256 = "b94a55f1ae4615a716bd031b20cc04d3e2f85dd51b2581890645b555d2e1791d";
       const EXPECTED_MIME = "application/vnd.android.package-archive";
-      const CHUNK_RAW_BYTES = 3000000;
 
-      // Authoritative part manifest from APK_TRANSFER/manifest.json
+      // Authoritative part manifest matching APK_TRANSFER/manifest.json exactly
       const PART_SPECS = [
         { index: 1,  filename: "part_001.txt", base64Bytes: 4000000, decodedBytes: 3000000, offset: 0,        sha256: "00fce887f2adad601507a579988ea47205f63c697cdb4b85cdeecc69588cc8fe" },
         { index: 2,  filename: "part_002.txt", base64Bytes: 4000000, decodedBytes: 3000000, offset: 3000000,  sha256: "765658dfde891f6be1c4bb9bd4f7c4803e6db325c6d8350178269e52630db90b" },
@@ -306,25 +288,44 @@
         { index: 18, filename: "part_018.txt", base64Bytes: 3718808, decodedBytes: 2789106, offset: 51000000, sha256: "0f5be46d760fdea780ff660e6bb7b72673dd558d15af5d9c7f82a6b87a4b856e" }
       ];
       const EXPECTED_PARTS = PART_SPECS.length;
+      const SPEC_BY_INDEX = new Map(PART_SPECS.map(p => [p.index, p]));
+      const SPEC_BY_SHA256 = new Map(PART_SPECS.map(p => [p.sha256, p]));
 
-      // Single binary buffer allocated lazily on first verified part (~53.8 MB)
+      // Single binary buffer allocated lazily on the first verified part (~53.8 MB total)
       let apkBuffer = null;
       const verifiedFlags = new Uint8Array(EXPECTED_PARTS);
       let currentBlobUrl = null;
       let isHashVerified = false;
+      let isBusy = false;
 
-      const partsContainer = document.getElementById("partsContainer");
+      const pickerLabel = document.getElementById("pickerLabel");
+      const partsPicker = document.getElementById("partsPicker");
       const partsCounter = document.getElementById("partsCounter");
       const progressBar = document.getElementById("progressBar");
       const verifyBuildBtn = document.getElementById("verifyBuildBtn");
       const downloadLink = document.getElementById("downloadLink");
       const statusBox = document.getElementById("statusBox");
       const clearAllBtn = document.getElementById("clearAllBtn");
-      const partsPicker = document.getElementById("partsPicker");
+      const partsList = document.getElementById("partsList");
 
       function ensureApkBuffer() {
-        if (!apkBuffer) apkBuffer = new Uint8Array(EXPECTED_SIZE);
+        if (!apkBuffer) {
+          apkBuffer = new Uint8Array(EXPECTED_SIZE);
+        }
         return apkBuffer;
+      }
+
+      function setBusy(busy) {
+        isBusy = busy;
+        partsPicker.disabled = busy;
+        clearAllBtn.disabled = busy;
+        if (busy) {
+          pickerLabel.classList.add("busy");
+          verifyBuildBtn.disabled = true;
+        } else {
+          pickerLabel.classList.remove("busy");
+          updateGlobalProgress();
+        }
       }
 
       function setStatus(msg, cls) {
@@ -349,61 +350,96 @@
         return count;
       }
 
+      function listMissingFilenames() {
+        const missing = [];
+        for (let i = 0; i < EXPECTED_PARTS; i++) {
+          if (!verifiedFlags[i]) missing.push(PART_SPECS[i].filename);
+        }
+        return missing;
+      }
+
       function updateGlobalProgress() {
         const done = countVerified();
         partsCounter.textContent = done + " / " + EXPECTED_PARTS;
         if (!isHashVerified) {
           progressBar.value = Math.round((done / EXPECTED_PARTS) * 90);
         }
-        verifyBuildBtn.disabled = done !== EXPECTED_PARTS;
+        verifyBuildBtn.disabled = isBusy || done !== EXPECTED_PARTS;
         verifyBuildBtn.textContent = done === EXPECTED_PARTS
-          ? "All 18 Parts Ready — Tap to Verify SHA-256 & Download"
-          : "Verify SHA-256 & Unlock Download (" + done + " / " + EXPECTED_PARTS + ")";
+          ? "Re-Verify Full APK SHA-256 (18 / 18)"
+          : "Verify Full APK SHA-256 (" + done + " / " + EXPECTED_PARTS + ")";
       }
 
-      // Base64 lookup table
+      function yieldToBrowser() {
+        return new Promise(resolve => setTimeout(resolve, 0));
+      }
+
+      // Base64 lookup table for raw ASCII byte decoding (no JS string allocation)
       const B64_LOOKUP = new Uint8Array(256);
       B64_LOOKUP.fill(255);
       const ALPHA = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
       for (let i = 0; i < ALPHA.length; i++) B64_LOOKUP[ALPHA.charCodeAt(i)] = i;
       B64_LOOKUP[61] = 254; // '='
 
-      function decodeBase64Into(str, target, targetOffset) {
-        const len = str.length;
-        let cleanCount = 0;
-        for (let i = 0; i < len; i++) {
-          if (str.charCodeAt(i) > 32) cleanCount++;
+      function stripAsciiWhitespace(bytes) {
+        let hasWs = false;
+        let cleanLen = 0;
+        for (let i = 0; i < bytes.length; i++) {
+          const b = bytes[i];
+          if (b <= 32) {
+            hasWs = true;
+          } else {
+            if (b > 127) {
+              throw new Error("Unexpected non-ASCII byte at offset " + i);
+            }
+            cleanLen++;
+          }
         }
-        if (cleanCount === 0 || cleanCount % 4 !== 0) {
-          throw new Error("Invalid Base64 length (" + cleanCount + " non-whitespace chars)");
+        if (!hasWs) return bytes;
+        const cleaned = new Uint8Array(cleanLen);
+        let p = 0;
+        for (let i = 0; i < bytes.length; i++) {
+          const b = bytes[i];
+          if (b > 32) cleaned[p++] = b;
+        }
+        return cleaned;
+      }
+
+      function decodeBase64BytesInto(bytes, target, targetOffset) {
+        const len = bytes.length;
+        if (len === 0 || len % 4 !== 0) {
+          throw new Error("Invalid Base64 byte length (" + len + ")");
         }
         let pos = targetOffset;
-        let q0 = 0, q1 = 0, q2 = 0, q3 = 0, qIdx = 0;
-        for (let i = 0; i < len; i++) {
-          const code = str.charCodeAt(i);
-          if (code <= 32) continue;
-          const v = code < 256 ? B64_LOOKUP[code] : 255;
-          if (v === 255) throw new Error("Invalid Base64 character at index " + i);
-          if (qIdx === 0) q0 = v;
-          else if (qIdx === 1) q1 = v;
-          else if (qIdx === 2) q2 = v;
-          else {
-            q3 = v;
-            target[pos++] = (q0 << 2) | (q1 >> 4);
-            if (q2 !== 254) {
-              target[pos++] = ((q1 & 15) << 4) | (q2 >> 2);
-              if (q3 !== 254) {
-                target[pos++] = ((q2 & 3) << 6) | q3;
-              }
-            }
-            qIdx = -1;
+        for (let i = 0; i < len; i += 4) {
+          const q0 = B64_LOOKUP[bytes[i]];
+          const q1 = B64_LOOKUP[bytes[i + 1]];
+          const q2 = B64_LOOKUP[bytes[i + 2]];
+          const q3 = B64_LOOKUP[bytes[i + 3]];
+          if (q0 === 255 || q1 === 255 || q2 === 255 || q3 === 255) {
+            throw new Error("Invalid Base64 character near byte offset " + i);
           }
-          qIdx++;
+          if (q0 === 254 || q1 === 254) {
+            throw new Error("Invalid Base64 padding at byte offset " + i);
+          }
+          if ((q2 === 254 || q3 === 254) && i + 4 !== len) {
+            throw new Error("Unexpected Base64 padding before end at byte offset " + i);
+          }
+          if (q2 === 254 && q3 !== 254) {
+            throw new Error("Malformed Base64 padding at end");
+          }
+          target[pos++] = (q0 << 2) | (q1 >> 4);
+          if (q2 !== 254) {
+            target[pos++] = ((q1 & 15) << 4) | (q2 >> 2);
+            if (q3 !== 254) {
+              target[pos++] = ((q2 & 3) << 6) | q3;
+            }
+          }
         }
         return pos - targetOffset;
       }
 
-      // Streaming/pure-JS SHA-256 for any Uint8Array
+      // Pure-JS SHA-256 fallback for file:// or older WebViews without crypto.subtle
       function sha256PureJs(bytes) {
         const K = new Uint32Array([
           0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
@@ -477,24 +513,6 @@
         return hex;
       }
 
-      // Compute SHA-256 of Base64 string (stripping any whitespace) in ASCII bytes without duplicating the APK
-      async function sha256OfBase64Text(str) {
-        let cleanLen = 0;
-        for (let i = 0; i < str.length; i++) {
-          if (str.charCodeAt(i) > 32) cleanLen++;
-        }
-        const ascii = new Uint8Array(cleanLen);
-        let p = 0;
-        for (let i = 0; i < str.length; i++) {
-          const code = str.charCodeAt(i);
-          if (code > 32) {
-            if (code > 127) throw new Error("Unexpected non-ASCII character at index " + i);
-            ascii[p++] = code;
-          }
-        }
-        return await computeSha256(ascii);
-      }
-
       async function computeSha256(bytes) {
         if (typeof window !== "undefined" && window.crypto && window.crypto.subtle && typeof window.crypto.subtle.digest === "function") {
           try {
@@ -505,186 +523,19 @@
         return sha256PureJs(bytes);
       }
 
+      // Build compact 18-row status UI (no textareas)
       const partUi = [];
-
-      function setPartError(spec, message) {
-        const ui = partUi[spec.index - 1];
-        verifiedFlags[spec.index - 1] = 0;
-        if (apkBuffer) {
-          apkBuffer.fill(0, spec.offset, spec.offset + spec.decodedBytes);
-        }
-        ui.textarea.value = "";
-        ui.textarea.classList.remove("hidden-input");
-        ui.pasteBtn.disabled = false;
-        ui.card.classList.remove("verified");
-        ui.card.classList.add("error");
-        ui.badge.className = "badge err";
-        ui.badge.textContent = "Error";
-        ui.msg.className = "part-msg err";
-        ui.msg.textContent = message;
-        lockDownload();
-        updateGlobalProgress();
-      }
-
-      function uiFocusFallback(spec, message) {
-        const ui = partUi[spec.index - 1];
-        ui.msg.className = "part-msg";
-        ui.msg.textContent = message;
-        ui.textarea.classList.remove("hidden-input");
-        ui.textarea.focus();
-      }
-
-      function clearPart(spec) {
-        const ui = partUi[spec.index - 1];
-        verifiedFlags[spec.index - 1] = 0;
-        if (apkBuffer) {
-          apkBuffer.fill(0, spec.offset, spec.offset + spec.decodedBytes);
-        }
-        ui.card.classList.remove("verified", "error");
-        ui.badge.className = "badge";
-        ui.badge.textContent = "Pending";
-        ui.msg.className = "part-msg";
-        ui.msg.textContent = "Expects " + spec.filename + " (" + spec.base64Bytes.toLocaleString() + " Base64 chars)";
-        ui.textarea.value = "";
-        ui.textarea.classList.remove("hidden-input");
-        ui.pasteBtn.disabled = false;
-        lockDownload();
-        updateGlobalProgress();
-      }
-
-      async function ingestPartText(spec, rawText) {
-        lockDownload();
-        const ui = partUi[spec.index - 1];
-        const trimmedCheck = rawText || "";
-        let cleanLen = 0;
-        for (let i = 0; i < trimmedCheck.length; i++) {
-          if (trimmedCheck.charCodeAt(i) > 32) cleanLen++;
-        }
-        if (cleanLen === 0) {
-          clearPart(spec);
-          return;
-        }
-        if (cleanLen !== spec.base64Bytes) {
-          // Helpful hint if they pasted part 18 (3,718,808 chars) into parts 1..17 or truncated copy
-          setPartError(
-            spec,
-            "Length mismatch for " + spec.filename + ": got " + cleanLen.toLocaleString() +
-            " Base64 chars, expected " + spec.base64Bytes.toLocaleString() + ". Make sure you copied the full file."
-          );
-          return;
-        }
-
-        ui.msg.className = "part-msg";
-        ui.msg.textContent = "Checking " + spec.filename + " hash & order…";
-        await new Promise(r => setTimeout(r, 0));
-
-        const textSha = await sha256OfBase64Text(trimmedCheck);
-        if (textSha !== spec.sha256) {
-          const actualMatch = PART_SPECS.find(p => p.sha256 === textSha);
-          if (actualMatch) {
-            setPartError(
-              spec,
-              "Wrong field order! You pasted " + actualMatch.filename +
-              " into Part " + String(spec.index).padStart(2, "0") +
-              " (" + spec.filename + "). Clear and paste into Part " + String(actualMatch.index).padStart(2, "0") + "."
-            );
-          } else {
-            setPartError(
-              spec,
-              "Content mismatch for " + spec.filename + ": pasted text SHA-256 (" + textSha.slice(0, 12) +
-              "…) does not match expected " + spec.sha256.slice(0, 12) + "…"
-            );
-          }
-          return;
-        }
-
-        // Decode directly into the single preallocated 53,789,106-byte buffer
-        const buf = ensureApkBuffer();
-        const written = decodeBase64Into(trimmedCheck, buf, spec.offset);
-        if (written !== spec.decodedBytes) {
-          setPartError(spec, "Decoded size mismatch for " + spec.filename + ": got " + written + ", expected " + spec.decodedBytes);
-          return;
-        }
-
-        // Free huge DOM textarea string immediately to keep mobile RAM low
-        ui.textarea.value = "";
-        ui.textarea.classList.add("hidden-input");
-        ui.pasteBtn.disabled = true;
-
-        verifiedFlags[spec.index - 1] = 1;
-        ui.card.classList.remove("error");
-        ui.card.classList.add("verified");
-        ui.badge.className = "badge ok";
-        ui.badge.textContent = "Verified ✓";
-        ui.msg.className = "part-msg ok";
-        ui.msg.textContent = spec.filename + " verified (" + spec.decodedBytes.toLocaleString() + " bytes decoded into buffer, RAM freed).";
-
-        updateGlobalProgress();
-        const done = countVerified();
-        if (done === EXPECTED_PARTS) {
-          setStatus("All 18 parts verified in order! Tap 'Verify SHA-256 & Unlock Download' (auto-verifying now…)", "ok");
-          await verifyFullApkAndUnlock();
-        } else {
-          setStatus("Verified " + done + " / " + EXPECTED_PARTS + " parts. Continue with the remaining numbered parts.", "");
-        }
-      }
-
-      async function verifyFullApkAndUnlock() {
-        const done = countVerified();
-        if (done !== EXPECTED_PARTS || !apkBuffer) {
-          setStatus("Cannot verify yet: " + done + " of " + EXPECTED_PARTS + " parts verified.", "warn");
-          return;
-        }
-        verifyBuildBtn.disabled = true;
-        progressBar.value = 94;
-        setStatus("Verifying full APK SHA-256 across 53,789,106 bytes…", "");
-        await new Promise(r => setTimeout(r, 0));
-
-        const fullSha = await computeSha256(apkBuffer);
-        if (fullSha !== EXPECTED_SHA256) {
-          progressBar.value = 0;
-          lockDownload();
-          verifyBuildBtn.disabled = false;
-          setStatus(
-            "FINAL SHA-256 MISMATCH! Download remains locked.\nComputed: " + fullSha + "\nExpected: " + EXPECTED_SHA256,
-            "err"
-          );
-          return;
-        }
-
-        progressBar.value = 100;
-        isHashVerified = true;
-        if (currentBlobUrl) URL.revokeObjectURL(currentBlobUrl);
-        const blob = new Blob([apkBuffer], { type: EXPECTED_MIME });
-        currentBlobUrl = URL.createObjectURL(blob);
-        downloadLink.href = currentBlobUrl;
-        downloadLink.download = EXPECTED_FILENAME;
-        downloadLink.removeAttribute("aria-disabled");
-        downloadLink.textContent = "Download Verified Wesal.apk (53,789,106 bytes) ✓";
-        verifyBuildBtn.disabled = false;
-
-        setStatus(
-          "EXACT APK SHA-256 VERIFIED!\n" +
-          "Filename: Wesal.apk\n" +
-          "Size: " + apkBuffer.length.toLocaleString() + " bytes\n" +
-          "SHA-256: " + fullSha + "\n" +
-          "Tap the green 'Download Verified Wesal.apk' button above to save to your phone.",
-          "ok"
-        );
-      }
-
-      // Build the 18 clearly numbered paste fields
       for (const spec of PART_SPECS) {
-        const card = document.createElement("div");
-        card.className = "part-card";
-        card.id = "partCard_" + spec.index;
+        const row = document.createElement("div");
+        row.className = "part-row";
+        row.id = "partRow_" + spec.index;
 
         const head = document.createElement("div");
         head.className = "part-head";
 
         const title = document.createElement("div");
         title.className = "part-title";
-        title.textContent = "Part " + String(spec.index).padStart(2, "0") + " / 18 — " + spec.filename;
+        title.textContent = String(spec.index).padStart(2, "0") + " / 18 — " + spec.filename;
 
         const badge = document.createElement("span");
         badge.className = "badge";
@@ -693,124 +544,321 @@
         head.appendChild(title);
         head.appendChild(badge);
 
-        const actions = document.createElement("div");
-        actions.className = "part-actions";
-
-        const pasteBtn = document.createElement("button");
-        pasteBtn.type = "button";
-        pasteBtn.className = "btn btn-primary btn-sm";
-        pasteBtn.textContent = "Paste " + spec.filename;
-
-        const clearBtn = document.createElement("button");
-        clearBtn.type = "button";
-        clearBtn.className = "btn btn-secondary btn-sm";
-        clearBtn.textContent = "Clear";
-
-        actions.appendChild(pasteBtn);
-        actions.appendChild(clearBtn);
-
-        const textarea = document.createElement("textarea");
-        textarea.className = "part-input";
-        textarea.id = "partInput_" + spec.index;
-        textarea.placeholder = "Tap here and Paste contents of APK_TRANSFER/" + spec.filename + " (" + spec.base64Bytes.toLocaleString() + " chars)";
-        textarea.spellcheck = false;
-        textarea.autocomplete = "off";
-        textarea.setAttribute("autocorrect", "off");
-        textarea.setAttribute("autocapitalize", "off");
-
         const msg = document.createElement("div");
         msg.className = "part-msg";
-        msg.textContent = "Expects " + spec.filename + " (" + spec.base64Bytes.toLocaleString() + " Base64 chars)";
+        msg.textContent = "Expects " + spec.base64Bytes.toLocaleString() + " Base64 bytes (decodes to " + spec.decodedBytes.toLocaleString() + " bytes)";
 
-        card.appendChild(head);
-        card.appendChild(actions);
-        card.appendChild(textarea);
-        card.appendChild(msg);
-        partsContainer.appendChild(card);
-
-        partUi.push({ card, badge, pasteBtn, clearBtn, textarea, msg });
-
-        let debounceTimer = null;
-        textarea.addEventListener("paste", (ev) => {
-          const cd = ev.clipboardData || window.clipboardData;
-          const pasted = cd ? (cd.getData("text/plain") || cd.getData("text")) : "";
-          if (pasted && pasted.length > 0) {
-            ev.preventDefault();
-            clearTimeout(debounceTimer);
-            textarea.value = "";
-            ingestPartText(spec, pasted).catch((err) => {
-              setPartError(spec, err && err.message ? err.message : String(err));
-            });
-          }
-        });
-
-        textarea.addEventListener("input", () => {
-          clearTimeout(debounceTimer);
-          debounceTimer = setTimeout(() => {
-            ingestPartText(spec, textarea.value).catch((err) => {
-              setPartError(spec, err && err.message ? err.message : String(err));
-            });
-          }, 80);
-        });
-
-        pasteBtn.addEventListener("click", async () => {
-          try {
-            if (!navigator.clipboard || typeof navigator.clipboard.readText !== "function") {
-              uiFocusFallback(spec, "Clipboard button unavailable in file:// mode. Tap inside the text box below and choose Paste manually.");
-              return;
-            }
-            const clipText = await navigator.clipboard.readText();
-            if (!clipText || !clipText.trim()) {
-              setPartError(spec, "Clipboard is empty. Copy " + spec.filename + " first, then tap Paste.");
-              return;
-            }
-            await ingestPartText(spec, clipText);
-          } catch (err) {
-            uiFocusFallback(spec, "Clipboard permission denied. Tap inside the text box below and Paste manually.");
-          }
-        });
-
-        clearBtn.addEventListener("click", () => clearPart(spec));
+        row.appendChild(head);
+        row.appendChild(msg);
+        partsList.appendChild(row);
+        partUi.push({ row, badge, msg });
       }
 
-      verifyBuildBtn.addEventListener("click", () => {
-        verifyFullApkAndUnlock().catch((err) => {
-          setStatus("Verification error: " + (err && err.message ? err.message : String(err)), "err");
+      function setPartState(spec, state, badgeText, msgText) {
+        const ui = partUi[spec.index - 1];
+        ui.row.classList.remove("verified", "error", "reading");
+        if (state) ui.row.classList.add(state);
+        ui.badge.className = "badge" + (state === "verified" ? " ok" : state === "error" ? " err" : state === "reading" ? " reading" : "");
+        ui.badge.textContent = badgeText;
+        ui.msg.className = "part-msg" + (state === "verified" ? " ok" : state === "error" ? " err" : "");
+        ui.msg.textContent = msgText;
+      }
+
+      function resetAllState() {
+        lockDownload();
+        verifiedFlags.fill(0);
+        apkBuffer = null;
+        progressBar.value = 0;
+        for (const spec of PART_SPECS) {
+          setPartState(
+            spec,
+            "",
+            "Pending",
+            "Expects " + spec.base64Bytes.toLocaleString() + " Base64 bytes (decodes to " + spec.decodedBytes.toLocaleString() + " bytes)"
+          );
+        }
+        updateGlobalProgress();
+        setStatus("All parts cleared and memory buffer released. Select part_001.txt – part_018.txt to begin.", "");
+      }
+
+      function markPartInvalid(spec, message) {
+        verifiedFlags[spec.index - 1] = 0;
+        if (apkBuffer) {
+          apkBuffer.fill(0, spec.offset, spec.offset + spec.decodedBytes);
+        }
+        lockDownload();
+        setPartState(spec, "error", "Error", message);
+        updateGlobalProgress();
+      }
+
+      async function processSinglePartFile(file, expectedSpec) {
+        let rawBytes = null;
+        let cleanBytes = null;
+        try {
+          if (expectedSpec) {
+            setPartState(expectedSpec, "reading", "Reading…", "Reading " + file.name + " (" + file.size.toLocaleString() + " bytes)…");
+          }
+          await yieldToBrowser();
+
+          // Read raw bytes directly (half the RAM of UTF-16 file.text())
+          const ab = await file.arrayBuffer();
+          rawBytes = new Uint8Array(ab);
+          cleanBytes = stripAsciiWhitespace(rawBytes);
+
+          // Release rawBytes ref if whitespace created a trimmed copy
+          if (cleanBytes !== rawBytes) rawBytes = null;
+
+          if (expectedSpec && cleanBytes.length !== expectedSpec.base64Bytes) {
+            markPartInvalid(
+              expectedSpec,
+              "Size mismatch for " + file.name + ": got " + cleanBytes.length.toLocaleString() +
+              " Base64 bytes, expected " + expectedSpec.base64Bytes.toLocaleString() + "."
+            );
+            return { ok: false, error: expectedSpec.filename + " size mismatch" };
+          }
+
+          if (expectedSpec) {
+            setPartState(expectedSpec, "reading", "Verifying…", "Checking SHA-256 for " + expectedSpec.filename + "…");
+            await yieldToBrowser();
+          }
+
+          const sha = await computeSha256(cleanBytes);
+
+          let targetSpec = expectedSpec;
+          if (!targetSpec) {
+            targetSpec = SPEC_BY_SHA256.get(sha) || null;
+            if (!targetSpec) {
+              return { ok: false, ignored: true, reason: file.name + " is not a valid part (SHA-256 did not match any part 01–18)" };
+            }
+          } else if (sha !== targetSpec.sha256) {
+            const actualMatch = SPEC_BY_SHA256.get(sha);
+            if (actualMatch) {
+              markPartInvalid(
+                targetSpec,
+                "Order/content mismatch: file \"" + file.name + "\" actually contains " +
+                actualMatch.filename + " (SHA-256 " + sha.slice(0, 12) + "…)."
+              );
+              return { ok: false, error: file.name + " contains " + actualMatch.filename };
+            }
+            markPartInvalid(
+              targetSpec,
+              "SHA-256 mismatch for " + file.name + ": got " + sha.slice(0, 12) +
+              "…, expected " + targetSpec.sha256.slice(0, 12) + "…."
+            );
+            return { ok: false, error: file.name + " SHA-256 mismatch" };
+          }
+
+          // Decode directly into the single preallocated 53,789,106-byte buffer
+          const buf = ensureApkBuffer();
+          const written = decodeBase64BytesInto(cleanBytes, buf, targetSpec.offset);
+          if (written !== targetSpec.decodedBytes) {
+            markPartInvalid(
+              targetSpec,
+              "Decoded byte count mismatch for " + targetSpec.filename + ": got " + written + ", expected " + targetSpec.decodedBytes
+            );
+            return { ok: false, error: targetSpec.filename + " decoded size mismatch" };
+          }
+
+          verifiedFlags[targetSpec.index - 1] = 1;
+          setPartState(
+            targetSpec,
+            "verified",
+            "Verified ✓",
+            targetSpec.filename + " OK — " + targetSpec.decodedBytes.toLocaleString() + " bytes decoded, SHA-256 " + sha.slice(0, 12) + "…"
+          );
+          updateGlobalProgress();
+          return { ok: true, spec: targetSpec };
+        } catch (err) {
+          const msg = err && err.message ? err.message : String(err);
+          if (expectedSpec) markPartInvalid(expectedSpec, msg);
+          return { ok: false, error: file.name + ": " + msg };
+        } finally {
+          rawBytes = null;
+          cleanBytes = null;
+        }
+      }
+
+      async function verifyFullApkAndUnlock() {
+        const done = countVerified();
+        if (done !== EXPECTED_PARTS || !apkBuffer) {
+          lockDownload();
+          setStatus("Cannot verify full APK yet: " + done + " of " + EXPECTED_PARTS + " parts verified.", "warn");
+          return;
+        }
+        if (apkBuffer.length !== EXPECTED_SIZE) {
+          lockDownload();
+          setStatus("Size error: reconstructed buffer is " + apkBuffer.length + " bytes, expected " + EXPECTED_SIZE + ".", "err");
+          return;
+        }
+
+        progressBar.value = 94;
+        setStatus("Verifying final APK SHA-256 across 53,789,106 bytes…", "");
+        await yieldToBrowser();
+
+        const fullSha = await computeSha256(apkBuffer);
+        if (fullSha !== EXPECTED_SHA256) {
+          progressBar.value = 0;
+          lockDownload();
+          setStatus(
+            "FINAL SHA-256 MISMATCH! Download remains locked.\n" +
+            "Computed: " + fullSha + "\nExpected: " + EXPECTED_SHA256,
+            "err"
+          );
+          return;
+        }
+
+        if (currentBlobUrl) URL.revokeObjectURL(currentBlobUrl);
+        const blob = new Blob([apkBuffer], { type: EXPECTED_MIME });
+        currentBlobUrl = URL.createObjectURL(blob);
+        downloadLink.href = currentBlobUrl;
+        downloadLink.download = EXPECTED_FILENAME;
+        downloadLink.removeAttribute("aria-disabled");
+        downloadLink.textContent = "Download Verified Wesal.apk (53,789,106 bytes) ✓";
+        isHashVerified = true;
+        progressBar.value = 100;
+
+        setStatus(
+          "EXACT APK SHA-256 VERIFIED!\n" +
+          "Filename: Wesal.apk\n" +
+          "Size: " + apkBuffer.length.toLocaleString() + " bytes\n" +
+          "SHA-256: " + fullSha + "\n" +
+          "Tap the green \"Download Verified Wesal.apk\" button above.",
+          "ok"
+        );
+      }
+
+      async function handleFileSelection(fileList) {
+        const files = Array.from(fileList || []);
+        if (files.length === 0) return;
+
+        setBusy(true);
+        lockDownload();
+
+        try {
+          const namedEntries = [];
+          const unnamedCandidates = [];
+          const ignoredNonParts = [];
+          const duplicateNames = [];
+          const seenIndices = new Set();
+
+          for (const file of files) {
+            const name = file.name || "";
+            const m = name.match(/^part_(\d{3})\.txt$/i);
+            if (m) {
+              const idx = parseInt(m[1], 10);
+              const spec = SPEC_BY_INDEX.get(idx);
+              if (!spec) {
+                ignoredNonParts.push(name);
+                continue;
+              }
+              if (seenIndices.has(idx)) {
+                duplicateNames.push(name);
+                continue;
+              }
+              seenIndices.add(idx);
+              namedEntries.push({ file, spec });
+            } else if (/^(manifest\.(json|txt)|rebuild\.html|.*\.zip)$/i.test(name)) {
+              ignoredNonParts.push(name);
+            } else {
+              unnamedCandidates.push(file);
+            }
+          }
+
+          if (duplicateNames.length > 0) {
+            setStatus("Duplicate part file(s) rejected: " + duplicateNames.join(", ") + ". Select each part only once.", "err");
+            return;
+          }
+
+          // Always process named files sequentially in canonical part order 01 -> 18
+          namedEntries.sort((a, b) => a.spec.index - b.spec.index);
+
+          const errors = [];
+          let newlyVerified = 0;
+
+          for (let i = 0; i < namedEntries.length; i++) {
+            const entry = namedEntries[i];
+            setStatus(
+              "Processing " + (i + 1) + " / " + namedEntries.length + ": " + entry.spec.filename +
+              " (" + countVerified() + " / " + EXPECTED_PARTS + " verified)…",
+              ""
+            );
+            const res = await processSinglePartFile(entry.file, entry.spec);
+            if (res.ok) newlyVerified++;
+            else if (res.error) errors.push(res.error);
+            await yieldToBrowser();
+          }
+
+          for (let i = 0; i < unnamedCandidates.length; i++) {
+            const file = unnamedCandidates[i];
+            const res = await processSinglePartFile(file, null);
+            if (res.ok) newlyVerified++;
+            else if (res.ignored) ignoredNonParts.push(file.name);
+            else if (res.error) errors.push(res.error);
+            await yieldToBrowser();
+          }
+
+          const done = countVerified();
+          const notes = [];
+          if (ignoredNonParts.length > 0) {
+            notes.push("Ignored non-part file(s): " + ignoredNonParts.join(", "));
+          }
+
+          if (errors.length > 0) {
+            setStatus(
+              "Validation error(s) — download remains locked:\n• " + errors.join("\n• ") +
+              (notes.length ? "\n" + notes.join("\n") : ""),
+              "err"
+            );
+            return;
+          }
+
+          if (done === EXPECTED_PARTS) {
+            await verifyFullApkAndUnlock();
+            return;
+          }
+
+          const missing = listMissingFilenames();
+          setStatus(
+            "Verified " + done + " / " + EXPECTED_PARTS + " parts (" + newlyVerified + " processed in this batch).\n" +
+            "Missing " + missing.length + " part(s): " + missing.join(", ") +
+            (notes.length ? "\n" + notes.join("\n") : ""),
+            "warn"
+          );
+        } finally {
+          setBusy(false);
+          // Clear input value so re-selecting a corrected file always fires change on Android Chrome
+          partsPicker.value = "";
+        }
+      }
+
+      partsPicker.addEventListener("change", (ev) => {
+        handleFileSelection(ev.target.files).catch((err) => {
+          setBusy(false);
+          lockDownload();
+          setStatus("Error reading files: " + (err && err.message ? err.message : String(err)), "err");
         });
+      });
+
+      verifyBuildBtn.addEventListener("click", () => {
+        if (isBusy) return;
+        setBusy(true);
+        verifyFullApkAndUnlock()
+          .catch((err) => {
+            lockDownload();
+            setStatus("Verification error: " + (err && err.message ? err.message : String(err)), "err");
+          })
+          .finally(() => setBusy(false));
+      });
+
+      downloadLink.addEventListener("click", (ev) => {
+        if (!isHashVerified || downloadLink.getAttribute("aria-disabled") === "true" || !currentBlobUrl) {
+          ev.preventDefault();
+        }
       });
 
       clearAllBtn.addEventListener("click", () => {
-        for (const spec of PART_SPECS) clearPart(spec);
-        apkBuffer = null;
-        progressBar.value = 0;
-        setStatus("All 18 parts cleared and memory buffer released.", "");
-      });
-
-      // Keep optional file-picker fallback intact
-      partsPicker.addEventListener("change", async (ev) => {
-        try {
-          const files = Array.from(ev.target.files || []);
-          const byNum = new Map();
-          for (const f of files) {
-            const m = f.name.match(/^part_(\d{3})\.txt$/i);
-            if (m) byNum.set(parseInt(m[1], 10), f);
-          }
-          const missing = [];
-          for (const spec of PART_SPECS) {
-            if (!byNum.has(spec.index)) missing.push(spec.filename);
-          }
-          if (missing.length > 0) {
-            setStatus("Missing " + missing.length + " file(s): " + missing.join(", "), "warn");
-            return;
-          }
-          for (const spec of PART_SPECS) {
-            const txt = await byNum.get(spec.index).text();
-            await ingestPartText(spec, txt);
-            if (!verifiedFlags[spec.index - 1]) return;
-          }
-        } catch (err) {
-          setStatus("File load failed: " + (err && err.message ? err.message : String(err)), "err");
-        }
+        if (isBusy) return;
+        resetAllState();
       });
 
       updateGlobalProgress();
