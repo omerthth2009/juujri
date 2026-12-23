@@ -479,22 +479,23 @@ val validateBackendConfigTask = tasks.register("validateBackendConfig") {
 
 tasks.register("verifyCleanImport") {
   group = "verification"
-  description = "Verifies clean GitHub import integrity and debug keystore readiness without creating new backend projects."
+  description = "Verifies clean GitHub import integrity and authoritative debug keystore readiness without requiring Base64 reconstruction."
   dependsOn(validateBackendConfigTask)
 
   val rootDirPath = rootProject.projectDir.absolutePath
   doLast {
-    val base64Keystore = File(rootDirPath, "debug.keystore.base64")
     val debugKeystore = File(rootDirPath, "debug.keystore")
-    if (!base64Keystore.exists()) {
-      throw org.gradle.api.GradleException("Missing tracked debug.keystore.base64.")
+    if (!debugKeystore.exists() || debugKeystore.length() == 0L) {
+      throw org.gradle.api.GradleException(
+        "Missing or empty authoritative debug.keystore in repository root. Do not generate a replacement keystore.",
+      )
     }
-    val decodedBytes = Base64.getMimeDecoder().decode(base64Keystore.readText())
+    val diskBytes = debugKeystore.readBytes()
     val ks = KeyStore.getInstance("JKS").apply {
-      load(ByteArrayInputStream(decodedBytes), "android".toCharArray())
+      load(ByteArrayInputStream(diskBytes), "android".toCharArray())
     }
     val cert = ks.getCertificate("androiddebugkey")
-      ?: throw org.gradle.api.GradleException("debug.keystore.base64 is missing alias 'androiddebugkey'.")
+      ?: throw org.gradle.api.GradleException("debug.keystore is missing alias 'androiddebugkey'.")
     val sha1 = MessageDigest.getInstance("SHA-1")
       .digest(cert.encoded)
       .joinToString("") { b -> "%02x".format(b) }
@@ -502,18 +503,25 @@ tasks.register("verifyCleanImport") {
       .digest(cert.encoded)
       .joinToString(":") { b -> "%02X".format(b) }
 
-    if (debugKeystore.exists()) {
-      val diskBytes = debugKeystore.readBytes()
-      if (!diskBytes.contentEquals(decodedBytes)) {
-        throw org.gradle.api.GradleException(
-          "debug.keystore on disk differs from tracked debug.keystore.base64. Restore with: base64 -d debug.keystore.base64 > debug.keystore",
-        )
-      }
-    } else {
-      logger.warn("[WesalCleanImport][WARN] debug.keystore not yet materialized. Run: base64 -d debug.keystore.base64 > debug.keystore")
+    val expectedSha1 = "f48bf137eec135ef73809373935051d7fc132771"
+    val expectedSha256 = "04:28:36:A4:DD:A1:38:80:C3:B7:B8:B3:83:F8:B2:ED:78:AE:BC:D9:5A:39:71:64:CF:CF:7F:5A:5C:D5:B1:FC"
+    if (sha1 != expectedSha1 || sha256 != expectedSha256) {
+      throw org.gradle.api.GradleException(
+        "debug.keystore fingerprint mismatch (got SHA1=$sha1, SHA256=$sha256). Expected authoritative Wesal debug signing identity.",
+      )
     }
 
-    logger.lifecycle("[WesalCleanImport] OK: debug.keystore.base64 verified (SHA1=$sha1, SHA256=$sha256).")
+    val base64Keystore = File(rootDirPath, "debug.keystore.base64")
+    if (base64Keystore.exists() && base64Keystore.length() > 0L) {
+      val decodedBytes = Base64.getMimeDecoder().decode(base64Keystore.readText())
+      if (!diskBytes.contentEquals(decodedBytes)) {
+        throw org.gradle.api.GradleException(
+          "Optional debug.keystore.base64 exists on disk and differs from authoritative debug.keystore.",
+        )
+      }
+    }
+
+    logger.lifecycle("[WesalCleanImport] OK: debug.keystore verified (SHA1=$sha1, SHA256=$sha256).")
   }
 }
 

@@ -77,60 +77,28 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Materialize debug keystore from tracked base64 or GitHub Secret
+      - name: Verify authoritative debug keystore
         shell: bash
-        env:
-          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
-          SOURCE_B64=""
-          CREATED_B64="false"
-
-          if [ -n "${DEBUG_KEYSTORE_BASE64:-}" ]; then
-            echo "Keystore source: GitHub Actions secret DEBUG_KEYSTORE_BASE64"
-            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' > debug.keystore.base64
-            SOURCE_B64="debug.keystore.base64"
-            CREATED_B64="true"
-          elif [ -s "debug.keystore.base64" ]; then
-            echo "Keystore source: repository root debug.keystore.base64"
-            SOURCE_B64="debug.keystore.base64"
-          else
-            FOUND_B64="$(find . -maxdepth 3 -type f -iname 'debug.keystore.base64' -not -path './.git/*' | head -n 1 || true)"
-            if [ -n "$FOUND_B64" ] && [ -s "$FOUND_B64" ]; then
-              echo "Keystore source: found at $FOUND_B64 (copying to repository root for Gradle)"
-              cp "$FOUND_B64" debug.keystore.base64
-              SOURCE_B64="debug.keystore.base64"
-              CREATED_B64="true"
-            fi
-          fi
-
-          if [ -z "$SOURCE_B64" ] || [ ! -s "$SOURCE_B64" ]; then
-            echo "ERROR: debug.keystore.base64 is missing or empty in the repository root, and DEBUG_KEYSTORE_BASE64 secret is not configured." >&2
+          if [ ! -s "debug.keystore" ]; then
+            echo "ERROR: Authoritative debug.keystore is missing or empty in the repository root." >&2
             echo "Diagnostic — root entries in GitHub checkout:" >&2
             ls -la >&2
-            echo "Diagnostic — keystore-related files in checkout:" >&2
-            find . -maxdepth 4 \( -iname '*keystore*' -o -iname '*.jks' -o -iname '*.base64' \) -not -path './.git/*' >&2 || true
-            echo "Fix: Either commit the existing workspace file 'debug.keystore.base64' to the repo root, or add its contents as a GitHub Actions secret named DEBUG_KEYSTORE_BASE64." >&2
+            echo "Diagnostic — keystore files found in checkout:" >&2
+            find . -maxdepth 4 \( -iname '*.keystore' -o -iname '*.jks' \) -not -path './.git/*' >&2 || true
+            echo "Ensure the existing authoritative debug.keystore is committed to the root of your private GitHub repository. Do not generate a replacement keystore." >&2
             exit 1
           fi
 
-          echo "CREATED_KEYSTORE_B64=$CREATED_B64" >> "$GITHUB_ENV"
-
-          # Decode safely (handles single-line, wrapped MIME, or whitespace-padded base64)
-          tr -d '[:space:]' < "$SOURCE_B64" | base64 -d > debug.keystore
-          if [ ! -s debug.keystore ]; then
-            echo "ERROR: Failed to decode debug.keystore from $SOURCE_B64." >&2
-            exit 1
-          fi
-
-          # Verify the decoded keystore matches the authoritative debug signing identity
+          # Verify alias and exact SHA-1 / SHA-256 fingerprints without printing passwords or key material
           KEY_INFO="$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey)"
           EXPECTED_SHA1="f48bf137eec135ef73809373935051d7fc132771"
           EXPECTED_SHA256="042836a4dda13880c3b7b8b383f8b2ed78aebcd95a397164cfcf7f5a5cd5b1fc"
           ACTUAL_SHA1="$(echo "$KEY_INFO" | awk -F': ' '/^[[:space:]]*SHA1:/ {gsub(/[:[:space:]]/, "", $2); print tolower($2)}' | head -n 1)"
           ACTUAL_SHA256="$(echo "$KEY_INFO" | awk -F': ' '/^[[:space:]]*SHA256:/ {gsub(/[:[:space:]]/, "", $2); print tolower($2)}' | head -n 1)"
           if [ "$ACTUAL_SHA1" != "$EXPECTED_SHA1" ] || [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
-            echo "ERROR: Decoded debug.keystore fingerprint mismatch! Refusing to build with a different signing identity." >&2
+            echo "ERROR: debug.keystore fingerprint mismatch! Refusing to build with a different signing identity." >&2
             exit 1
           fi
           echo "Verified authoritative debug.keystore (alias androiddebugkey, SHA-1 & SHA-256 exact match)."
@@ -261,14 +229,10 @@ jobs:
             exit 1
           fi
 
-      - name: Clean up materialized debug keystore
+      - name: Clean up temporary files from runner
         if: always()
         shell: bash
-        run: |
-          rm -f debug.keystore
-          if [ "${CREATED_KEYSTORE_B64:-false}" = "true" ]; then
-            rm -f debug.keystore.base64
-          fi
+        run: rm -f /tmp/wesal-* debug.keystore.tmp
 
 # Note on production-signed release APKs:
 # Release builds require the owner's private upload keystore (my-upload-key.jks)
