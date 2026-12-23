@@ -61,7 +61,6 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.util.Date
-import java.util.concurrent.ConcurrentHashMap
 
 data class MessagePage(
     val messages: List<Message>,
@@ -90,7 +89,7 @@ open class ChatRepository(
     private var cachedSessionUid: String? = null
     private val cachedChatsById = BoundedLruCache<String, Chat>(maxEntries = 150)
     private val cachedMessagesByChatId = BoundedLruCache<String, List<Message>>(maxEntries = 30)
-    private val sharedUserChatsFlows = ConcurrentHashMap<String, SharedFlow<Result<List<Chat>>>>()
+    private val sharedUserChatsFlows = BoundedLruCache<String, SharedFlow<Result<List<Chat>>>>(maxEntries = 8)
     private val sharedChatFlows = BoundedLruCache<String, SharedFlow<Result<Chat?>>>(maxEntries = 40)
 
     @Volatile
@@ -284,21 +283,25 @@ open class ChatRepository(
     suspend fun getDirectoryUsersByIds(uids: List<String>): Map<String, DirectoryUser> =
         directoryDelegate.getDirectoryUsersByIds(uids)
 
-    suspend fun findUserByUsername(rawQuery: String): UsernameLookupState =
-        directoryDelegate.findUserByUsername(rawQuery)
+    suspend fun findUserByUsername(
+        rawQuery: String,
+        bypassCache: Boolean = false,
+    ): UsernameLookupState = directoryDelegate.findUserByUsername(rawQuery, bypassCache = bypassCache)
 
     suspend fun searchDirectoryUsersByPrefix(rawQuery: String, limit: Long = 15L): List<DirectoryUser> =
         directoryDelegate.searchDirectoryUsersByPrefix(rawQuery, limit)
 
-    suspend fun searchUsersByUsernameQuery(rawQuery: String): UsernameLookupState =
-        directoryDelegate.searchUsersByUsernameQuery(rawQuery)
+    suspend fun searchUsersByUsernameQuery(
+        rawQuery: String,
+        bypassCache: Boolean = false,
+    ): UsernameLookupState = directoryDelegate.searchUsersByUsernameQuery(rawQuery, bypassCache = bypassCache)
 
     // --- Chat & Message Streams ---
 
     open fun observeUserChats(uid: String): Flow<List<Chat>> {
         if (uid.isBlank()) return flowOf(emptyList())
         ensureCacheScopeForUid(uid)
-        val shared = sharedUserChatsFlows.computeIfAbsent(uid) {
+        val shared = sharedUserChatsFlows.getOrPut(uid) {
             db.collection("chats")
                 .whereArrayContains("participantIds", uid)
                 .observeSnapshotsOnBackground(MetadataChanges.INCLUDE) { snapshot ->

@@ -17,6 +17,8 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Source
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -35,6 +37,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.tasks.await
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 
 internal class ChatDirectoryDelegate(
@@ -45,12 +48,21 @@ internal class ChatDirectoryDelegate(
     private val ensureCacheScopeForUid: (String) -> Unit,
     private val isActiveSessionUid: (String) -> Boolean,
 ) {
+    private data class CachedUsernameLookup(
+        val state: UsernameLookupState,
+        val cachedAtMs: Long,
+    )
+
     private val cachedDirectoryByUid = BoundedLruCache<String, DirectoryUser>(maxEntries = 200)
     private val sharedDirectoryFlows = BoundedLruCache<String, SharedFlow<DirectoryUser?>>(maxEntries = 150)
+    private val usernameLookupCache = BoundedLruCache<String, CachedUsernameLookup>(maxEntries = 80)
+    private val inFlightUsernameLookups = ConcurrentHashMap<String, Deferred<UsernameLookupState>>()
 
     fun clearCaches() {
         cachedDirectoryByUid.clear()
         sharedDirectoryFlows.clear()
+        usernameLookupCache.clear()
+        inFlightUsernameLookups.clear()
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -193,42 +205,82 @@ internal class ChatDirectoryDelegate(
         return result
     }
 
-    suspend fun findUserByUsername(rawQuery: String): UsernameLookupState {
+    suspend fun findUserByUsername(
+        rawQuery: String,
+        bypassCache: Boolean = false,
+    ): UsernameLookupState {
         val validation = UsernamePolicy.validate(rawQuery)
         if (validation is UsernameValidationResult.Invalid) {
             return UsernameLookupState.InvalidFormat(validation.message)
         }
         val valid = validation as UsernameValidationResult.Valid
-        return try {
-            requireUserId()
-            val mappingSnap = db.collection("usernames").document(valid.normalizedUsername).get(Source.SERVER).await()
-            if (!mappingSnap.exists()) {
-                return UsernameLookupState.NotFound(valid.normalizedUsername)
+        val normalized = valid.normalizedUsername
+        val nowMs = System.currentTimeMillis()
+        if (!bypassCache) {
+            val cached = usernameLookupCache[normalized]
+            if (cached != null && nowMs - cached.cachedAtMs < LOOKUP_CACHE_TTL_MS) {
+                return cached.state
             }
-            val targetUid = mappingSnap.getString("uid")?.takeIf { it.isNotBlank() }
-                ?: return UsernameLookupState.NotFound(valid.normalizedUsername)
+            inFlightUsernameLookups[normalized]?.let { existing ->
+                return existing.await()
+            }
+        }
+        return coroutineScope {
+            val created = async(start = CoroutineStart.LAZY) {
+                try {
+                    requireUserId()
+                    val mappingSnap = db.collection("usernames").document(normalized).get(Source.SERVER).await()
+                    if (!mappingSnap.exists()) {
+                        return@async UsernameLookupState.NotFound(normalized).also {
+                            usernameLookupCache[normalized] = CachedUsernameLookup(it, System.currentTimeMillis())
+                        }
+                    }
+                    val targetUid = mappingSnap.getString("uid")?.takeIf { it.isNotBlank() }
+                        ?: return@async UsernameLookupState.NotFound(normalized).also {
+                            usernameLookupCache[normalized] = CachedUsernameLookup(it, System.currentTimeMillis())
+                        }
 
-            val dirSnap = db.collection("directory").document(targetUid).get().await()
-            val dirUser = dirSnap.toObject(
-                DirectoryUser::class.java,
-                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-            ) ?: DirectoryUser(
-                uid = targetUid,
-                displayName = "@${mappingSnap.getString("username") ?: valid.username}",
-                username = mappingSnap.getString("username") ?: valid.username,
-                normalizedUsername = valid.normalizedUsername,
-                discoverable = false,
-            )
+                    val dirSnap = db.collection("directory").document(targetUid).get().await()
+                    val dirUser = dirSnap.toObject(
+                        DirectoryUser::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ) ?: DirectoryUser(
+                        uid = targetUid,
+                        displayName = "@${mappingSnap.getString("username") ?: valid.username}",
+                        username = mappingSnap.getString("username") ?: valid.username,
+                        normalizedUsername = normalized,
+                        discoverable = false,
+                    )
+                    cachedDirectoryByUid[targetUid] = dirUser
 
-            UsernameLookupState.Found(user = dirUser, normalizedQuery = valid.normalizedUsername)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.GET, "usernames/${valid.normalizedUsername}")
-            UsernameLookupState.Error(
-                message = "تعذر البحث عن المستخدم. تحقق من اتصالك بالإنترنت ثم حاول مجدداً.",
-                lastQuery = valid.normalizedUsername,
-            )
+                    UsernameLookupState.Found(user = dirUser, normalizedQuery = normalized).also {
+                        usernameLookupCache[normalized] = CachedUsernameLookup(it, System.currentTimeMillis())
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    handleFirestoreError(e, OperationType.GET, "usernames/$normalized")
+                    UsernameLookupState.Error(
+                        message = "تعذر البحث عن المستخدم. تحقق من اتصالك بالإنترنت ثم حاول مجدداً.",
+                        lastQuery = normalized,
+                    )
+                } finally {
+                    if (!bypassCache) {
+                        inFlightUsernameLookups.remove(normalized)
+                    }
+                }
+            }
+            if (bypassCache) {
+                created.await()
+            } else {
+                val raced = inFlightUsernameLookups.putIfAbsent(normalized, created)
+                if (raced != null) {
+                    created.cancel()
+                    raced.await()
+                } else {
+                    created.await()
+                }
+            }
         }
     }
 
@@ -237,9 +289,16 @@ internal class ChatDirectoryDelegate(
         return listOfNotNull((result as? UsernameLookupState.Found)?.user)
     }
 
-    suspend fun searchUsersByUsernameQuery(rawQuery: String): UsernameLookupState {
+    suspend fun searchUsersByUsernameQuery(
+        rawQuery: String,
+        bypassCache: Boolean = false,
+    ): UsernameLookupState {
         val trimmed = rawQuery.trim()
         if (trimmed.isEmpty()) return UsernameLookupState.Idle
-        return findUserByUsername(trimmed)
+        return findUserByUsername(trimmed, bypassCache = bypassCache)
+    }
+
+    companion object {
+        private const val LOOKUP_CACHE_TTL_MS = 60_000L
     }
 }

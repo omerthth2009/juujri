@@ -20,8 +20,14 @@
 -keep class com.example.data.work.** { *; }
 
 # Preserve WebRTC (io.getstream:stream-webrtc-android) JNI & signaling callbacks
+-keep class com.example.data.webrtc.** { *; }
 -keep class org.webrtc.** { *; }
 -dontwarn org.webrtc.**
+
+# Preserve Firebase AI Logic, App Check, & AI repository models
+-keep class com.example.data.ai.** { *; }
+-keep class com.google.firebase.appcheck.** { *; }
+-keep class com.google.firebase.ai.** { *; }
 
 # Preserve Lottie dynamic property keypaths
 -keep class com.airbnb.lottie.** { *; }

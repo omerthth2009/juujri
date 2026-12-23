@@ -27,6 +27,7 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -382,8 +383,11 @@ class HomeViewModel(
         usernameLookupJob?.cancel()
         lastLookupNormalized = cleanKey
         usernameLookupJob = viewModelScope.launch {
+            if (!forceRetry) {
+                delay(280L)
+            }
             _usernameLookupState.value = UsernameLookupState.Searching(cleanKey)
-            val result = chatRepository.searchUsersByUsernameQuery(rawQuery)
+            val result = chatRepository.searchUsersByUsernameQuery(rawQuery, bypassCache = forceRetry)
             if (result is UsernameLookupState.Found) {
                 _extraDirectoryCache.value = mapOf(result.user.uid to result.user)
             }

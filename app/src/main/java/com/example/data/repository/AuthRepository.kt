@@ -6,6 +6,7 @@ import android.os.Build
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
+import com.example.data.firestore.BoundedLruCache
 import com.example.data.firestore.FirestoreProvider
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
@@ -68,7 +69,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 data class UploadedAvatarResult(
@@ -102,8 +102,8 @@ open class AuthRepository(
 
     @Volatile
     private var cachedSessionUid: String? = null
-    private val sharedProfileFlows = ConcurrentHashMap<String, SharedFlow<Result<PrivateUser?>>>()
-    private val sharedBookmarksFlows = ConcurrentHashMap<String, SharedFlow<Result<List<BookmarkedMessage>>>>()
+    private val sharedProfileFlows = BoundedLruCache<String, SharedFlow<Result<PrivateUser?>>>(maxEntries = 8)
+    private val sharedBookmarksFlows = BoundedLruCache<String, SharedFlow<Result<List<BookmarkedMessage>>>>(maxEntries = 8)
 
     private val profileUsernameDelegate = AuthProfileUsernameDelegate(
         db = db,
@@ -155,7 +155,7 @@ open class AuthRepository(
     open fun observePrivateProfile(uid: String): Flow<PrivateUser?> {
         if (uid.isBlank()) return flowOf(null)
         ensureCacheScopeForUid(uid)
-        val shared = sharedProfileFlows.computeIfAbsent(uid) {
+        val shared = sharedProfileFlows.getOrPut(uid) {
             db.collection("users").document(uid)
                 .observeSnapshotsOnBackground { snapshot ->
                     snapshot.toObject(
@@ -197,7 +197,7 @@ open class AuthRepository(
     fun observeBookmarks(uid: String): Flow<List<BookmarkedMessage>> {
         if (uid.isBlank()) return flowOf(emptyList())
         ensureCacheScopeForUid(uid)
-        val shared = sharedBookmarksFlows.computeIfAbsent(uid) {
+        val shared = sharedBookmarksFlows.getOrPut(uid) {
             db.collection("users").document(uid).collection("bookmarks")
                 .observeSnapshotsOnBackground { snapshot ->
                     snapshot.toObjects(

@@ -34,7 +34,6 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
-import java.util.concurrent.ConcurrentHashMap
 
 open class CallRepository(
     private val db: FirebaseFirestore,
@@ -48,7 +47,7 @@ open class CallRepository(
     private val terminationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile
     private var cachedSessionUid: String? = null
-    private val sharedCallsFlows = ConcurrentHashMap<String, SharedFlow<Result<List<CallRecord>>>>()
+    private val sharedCallsFlows = BoundedLruCache<String, SharedFlow<Result<List<CallRecord>>>>(maxEntries = 8)
     private val sharedCallDocFlows = BoundedLruCache<String, SharedFlow<Result<CallRecord?>>>(maxEntries = 30)
 
     /**
@@ -89,7 +88,7 @@ open class CallRepository(
     open fun observeCalls(uid: String): Flow<List<CallRecord>> {
         if (uid.isBlank()) return flowOf(emptyList())
         ensureCacheScopeForUid(uid)
-        val shared = sharedCallsFlows.computeIfAbsent(uid) {
+        val shared = sharedCallsFlows.getOrPut(uid) {
             db.collection("calls")
                 .whereArrayContains("participantIds", uid)
                 .observeSnapshotsOnBackground { snapshot ->

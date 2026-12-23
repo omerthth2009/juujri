@@ -1,5 +1,6 @@
 package com.example.data.repository.auth
 
+import com.example.data.firestore.BoundedLruCache
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
 import com.example.data.firestore.isPermissionDeniedFirestoreError
@@ -23,7 +24,6 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.tasks.await
-import java.util.concurrent.ConcurrentHashMap
 
 internal class AuthContactsDelegate(
     private val db: FirebaseFirestore,
@@ -33,9 +33,9 @@ internal class AuthContactsDelegate(
     private val ensureCacheScopeForUid: (String) -> Unit,
     private val updateChatPreferenceList: suspend (fieldName: String, targetId: String, currentList: List<String>) -> Result<Boolean>,
 ) {
-    private val sharedContactsFlows = ConcurrentHashMap<String, SharedFlow<Result<List<ContactRecord>>>>()
-    private val sharedIncomingRequestsFlows = ConcurrentHashMap<String, SharedFlow<Result<List<ContactRequest>>>>()
-    private val sharedOutgoingRequestsFlows = ConcurrentHashMap<String, SharedFlow<Result<List<ContactRequest>>>>()
+    private val sharedContactsFlows = BoundedLruCache<String, SharedFlow<Result<List<ContactRecord>>>>(maxEntries = 8)
+    private val sharedIncomingRequestsFlows = BoundedLruCache<String, SharedFlow<Result<List<ContactRequest>>>>(maxEntries = 8)
+    private val sharedOutgoingRequestsFlows = BoundedLruCache<String, SharedFlow<Result<List<ContactRequest>>>>(maxEntries = 8)
 
     fun clearCaches() {
         sharedContactsFlows.clear()
@@ -46,7 +46,7 @@ internal class AuthContactsDelegate(
     fun observeContacts(uid: String): Flow<List<ContactRecord>> {
         if (uid.isBlank()) return flowOf(emptyList())
         ensureCacheScopeForUid(uid)
-        val shared = sharedContactsFlows.computeIfAbsent(uid) {
+        val shared = sharedContactsFlows.getOrPut(uid) {
             db.collection("users").document(uid).collection("contacts")
                 .observeSnapshotsOnBackground { snapshot ->
                     snapshot.toObjects(
@@ -71,7 +71,7 @@ internal class AuthContactsDelegate(
     fun observeIncomingContactRequests(uid: String): Flow<List<ContactRequest>> {
         if (uid.isBlank()) return flowOf(emptyList())
         ensureCacheScopeForUid(uid)
-        val shared = sharedIncomingRequestsFlows.computeIfAbsent(uid) {
+        val shared = sharedIncomingRequestsFlows.getOrPut(uid) {
             db.collection("contact_requests")
                 .whereArrayContains("participantIds", uid)
                 .observeSnapshotsOnBackground { snapshot ->
@@ -99,7 +99,7 @@ internal class AuthContactsDelegate(
     fun observeOutgoingContactRequests(uid: String): Flow<List<ContactRequest>> {
         if (uid.isBlank()) return flowOf(emptyList())
         ensureCacheScopeForUid(uid)
-        val shared = sharedOutgoingRequestsFlows.computeIfAbsent(uid) {
+        val shared = sharedOutgoingRequestsFlows.getOrPut(uid) {
             db.collection("contact_requests")
                 .whereArrayContains("participantIds", uid)
                 .observeSnapshotsOnBackground { snapshot ->

@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import android.content.Context
 import android.util.Log
+import com.example.data.firestore.BoundedLruCache
 import com.example.data.firestore.FirestoreProvider
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
@@ -40,7 +41,6 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Date
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 open class StatusRepository(
@@ -55,7 +55,7 @@ open class StatusRepository(
     private val repoCacheScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile
     private var cachedSessionUid: String? = null
-    private val sharedActiveStatusesFlows = ConcurrentHashMap<String, SharedFlow<Result<List<StatusItem>>>>()
+    private val sharedActiveStatusesFlows = BoundedLruCache<String, SharedFlow<Result<List<StatusItem>>>>(maxEntries = 8)
 
     private fun ensureCacheScopeForUid(uid: String) {
         if (uid.isBlank()) return
@@ -115,7 +115,7 @@ open class StatusRepository(
     open fun observeActiveStatuses(uid: String): Flow<List<StatusItem>> {
         if (uid.isBlank()) return flowOf(emptyList())
         ensureCacheScopeForUid(uid)
-        val shared = sharedActiveStatusesFlows.computeIfAbsent(uid) {
+        val shared = sharedActiveStatusesFlows.getOrPut(uid) {
             val audienceFlow = flow {
                 val queryCutoffMs = estimatedServerNowMs()
                 emitAll(

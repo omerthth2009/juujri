@@ -385,7 +385,7 @@ class AuthenticationManagerTest {
             assertEquals(1_750_000_123_000L, persisted?.lastSignedInAtMillis)
             assertEquals("google.com", persisted?.providerId)
         } finally {
-            scope.cancel()
+            scope.coroutineContext[Job]?.cancelAndJoin()
         }
     }
 
@@ -463,8 +463,8 @@ class AuthenticationManagerTest {
             assertEquals(GoogleSignInOutcome.NoCredentialAvailable, silentOutcome)
             assertTrue(cred2.requestedModes.isEmpty())
         } finally {
-            scope1.cancel()
-            scope2.cancel()
+            scope1.coroutineContext[Job]?.cancelAndJoin()
+            scope2.coroutineContext[Job]?.cancelAndJoin()
         }
     }
 
@@ -517,7 +517,7 @@ class AuthenticationManagerTest {
             } as AuthSessionState.Authenticated
             assertEquals("uid_google_retry_tok", recovered.account.uid)
         } finally {
-            scope.cancel()
+            scope.coroutineContext[Job]?.cancelAndJoin()
         }
     }
 
@@ -569,7 +569,7 @@ class AuthenticationManagerTest {
             assertEquals("zaid_iq", persisted?.normalizedUsername)
             assertEquals(1_750_000_999_000L, persisted?.lastSignedInAtMillis)
         } finally {
-            scope.cancel()
+            scope.coroutineContext[Job]?.cancelAndJoin()
         }
     }
 
@@ -620,7 +620,7 @@ class AuthenticationManagerTest {
             assertFalse(state.needsUsernameSetup)
             assertEquals("لا يوجد اتصال بالإنترنت", state.syncError)
         } finally {
-            scope.cancel()
+            scope.coroutineContext[Job]?.cancelAndJoin()
         }
     }
 
@@ -670,7 +670,7 @@ class AuthenticationManagerTest {
             assertEquals("Ahmed_Iraq", restored.effectiveProfile?.username)
             assertEquals("ahmed_iraq", restored.effectiveProfile?.normalizedUsername)
         } finally {
-            scope.cancel()
+            scope.coroutineContext[Job]?.cancelAndJoin()
         }
     }
 
@@ -719,7 +719,7 @@ class AuthenticationManagerTest {
             assertNull(profileGateway.usernamesIndex["ahmed_iraq"])
             assertEquals("uid_google_user_a", profileGateway.usernamesIndex["ahmed_v2"])
         } finally {
-            scope.cancel()
+            scope.coroutineContext[Job]?.cancelAndJoin()
         }
     }
 
@@ -793,7 +793,7 @@ class AuthenticationManagerTest {
             assertEquals(2, clearCount)
             assertNull(sessionStore.cachedSessionFlow.first())
         } finally {
-            scope.cancel()
+            scope.coroutineContext[Job]?.cancelAndJoin()
         }
     }
 
@@ -849,7 +849,7 @@ class AuthenticationManagerTest {
             } as AuthSessionState.SignedOut
             assertNull(cleared.errorMessage)
         } finally {
-            scope.cancel()
+            scope.coroutineContext[Job]?.cancelAndJoin()
         }
     }
 
@@ -891,7 +891,7 @@ class AuthenticationManagerTest {
             } as AuthSessionState.Authenticated
             assertEquals(formatted, authedErrorState.syncError)
         } finally {
-            scope.cancel()
+            scope.coroutineContext[Job]?.cancelAndJoin()
         }
     }
 }

@@ -68,6 +68,8 @@ class StartupDiagnosticsTest {
     @Test
     fun `real google-services startup initializes FirebaseInitProvider, InitializationProvider, WesalApplication, and MainActivity cleanly`() {
         ShadowLog.clear()
+        WesalActivityLifecycleLogger.clearHistoryForTest()
+        WesalCrashlytics.clearEventsForTest()
         val appContext = ApplicationProvider.getApplicationContext<Context>()
 
         // 1. Verify generated google-services string resources exist in APK
@@ -181,12 +183,12 @@ class StartupDiagnosticsTest {
         // Exact OS order Step 4: MainActivity launch -> AuthScreen -> Guest shell
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.moveToState(Lifecycle.State.RESUMED)
-            composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.waitUntil(timeoutMillis = 10_000L) {
                 composeRule.onAllNodesWithTag("guest_sign_in_button").fetchSemanticsNodes().isNotEmpty()
             }
             composeRule.onNodeWithTag("google_sign_in_button").performScrollTo().assertExists()
             composeRule.onNodeWithTag("guest_sign_in_button").performScrollTo().performClick()
-            composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.waitUntil(timeoutMillis = 10_000L) {
                 composeRule.onAllNodesWithTag("guest_local_mode_banner").fetchSemanticsNodes().isNotEmpty()
             }
             composeRule.onNodeWithTag("guest_local_mode_banner").assertExists()

@@ -32,7 +32,7 @@ import java.net.UnknownHostException
 import javax.net.ssl.SSLPeerUnverifiedException
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [36])
 class Phase2BackendReliabilityTest {
 
     @Test

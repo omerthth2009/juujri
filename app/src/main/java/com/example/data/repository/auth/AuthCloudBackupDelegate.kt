@@ -200,7 +200,7 @@ internal class AuthCloudBackupDelegate(
                                     db.collection("chats").document(chat.id)
                                         .collection("messages")
                                         .orderBy("createdAt", Query.Direction.DESCENDING)
-                                        .limit(250L),
+                                        .limit(500L),
                                     timeoutMs = 2_500L,
                                 )
                                 if (msgSnap == null) {
@@ -242,12 +242,8 @@ internal class AuthCloudBackupDelegate(
             }
 
             onProgress("تجهيز حزم البيانات والمظهر…", 3, 5)
-            val (chunks, snapshotJson) = withContext(Dispatchers.Default) {
-                BackupPayloadCodec.buildChunks(
-                    contacts = contacts,
-                    chats = chats,
-                    messagesByChat = messagesByChat,
-                ) to BackupPayloadCodec.buildManifestSummaryJson(
+            val snapshotJson = withContext(Dispatchers.Default) {
+                BackupPayloadCodec.buildManifestSummaryJson(
                     profile = freshProfile,
                     displayName = safeDisplayName,
                     appearancePrefs = appearancePrefs,
@@ -263,16 +259,43 @@ internal class AuthCloudBackupDelegate(
 
             onProgress("رفع النسخة الاحتياطية إلى السحابة…", 4, 5)
             val docRef = db.collection("users").document(uid).collection("backups").document()
-            chunks.chunked(6).forEach { batch ->
+            val pendingUploads = mutableListOf<com.example.data.backup.EncodedBackupChunk>()
+            val chunkCount = BackupPayloadCodec.forEachChunk(
+                contacts = contacts,
+                chats = chats,
+                messagesByChat = messagesByChat,
+            ) { chunk ->
+                pendingUploads.add(chunk)
+                if (pendingUploads.size >= 6) {
+                    val toUpload = pendingUploads.toList()
+                    pendingUploads.clear()
+                    coroutineScope {
+                        toUpload.map { item ->
+                            async {
+                                docRef.collection("chunks").document("chunk_${item.chunkIndex}").set(
+                                    mapOf(
+                                        "chunkIndex" to item.chunkIndex.toLong(),
+                                        "itemCount" to item.itemCount.toLong(),
+                                        "payloadJson" to item.payloadJson,
+                                        "createdAt" to FieldValue.serverTimestamp(),
+                                    )
+                                ).await()
+                            }
+                        }.awaitAll()
+                    }
+                }
+            }
+            if (pendingUploads.isNotEmpty()) {
+                val toUpload = pendingUploads.toList()
+                pendingUploads.clear()
                 coroutineScope {
-                    batch.map { chunk ->
+                    toUpload.map { item ->
                         async {
-                            val chunkRef = docRef.collection("chunks").document("chunk_${chunk.chunkIndex}")
-                            chunkRef.set(
+                            docRef.collection("chunks").document("chunk_${item.chunkIndex}").set(
                                 mapOf(
-                                    "chunkIndex" to chunk.chunkIndex.toLong(),
-                                    "itemCount" to chunk.itemCount.toLong(),
-                                    "payloadJson" to chunk.payloadJson,
+                                    "chunkIndex" to item.chunkIndex.toLong(),
+                                    "itemCount" to item.itemCount.toLong(),
+                                    "payloadJson" to item.payloadJson,
                                     "createdAt" to FieldValue.serverTimestamp(),
                                 )
                             ).await()
@@ -280,6 +303,7 @@ internal class AuthCloudBackupDelegate(
                     }.awaitAll()
                 }
             }
+            messagesByChat.clear()
 
             val backupStatus = if (backupWarnings.isEmpty()) "COMPLETED" else "PARTIAL"
             val effectiveChatCount = maxOf(chats.size, if (chats.isEmpty()) chatCountHint else chats.size)
@@ -292,7 +316,7 @@ internal class AuthCloudBackupDelegate(
                 "contactCount" to contacts.size.toLong().coerceAtLeast(0L),
                 "storyCount" to realStoryCount.toLong().coerceAtLeast(0L),
                 "folderCount" to folders.size.toLong().coerceAtLeast(0L),
-                "chunkCount" to chunks.size.toLong().coerceAtLeast(0L),
+                "chunkCount" to chunkCount.toLong().coerceAtLeast(0L),
                 "wallpaperPreset" to resolvedWallpaper,
                 "profileBadge" to resolvedBadge,
                 "avatarFrame" to resolvedFrame,
@@ -338,7 +362,7 @@ internal class AuthCloudBackupDelegate(
                 contactCount = contacts.size.toLong(),
                 storyCount = realStoryCount.toLong(),
                 folderCount = folders.size.toLong(),
-                chunkCount = chunks.size.toLong(),
+                chunkCount = chunkCount.toLong(),
                 wallpaperPreset = resolvedWallpaper,
                 profileBadge = resolvedBadge,
                 avatarFrame = resolvedFrame,
@@ -672,6 +696,8 @@ internal class AuthCloudBackupDelegate(
 
             val messagesByChat = bundle.messages.groupBy { it.chatId }
             val nowMs = System.currentTimeMillis()
+            val pendingOwnMsgWrites = mutableListOf<Triple<String, String, Map<String, Any?>>>()
+            val pendingArchiveWrites = mutableListOf<Pair<String, Map<String, Any?>>>()
             messagesByChat.forEach { (rawChatId, msgs) ->
                 val chatId = rawChatId.trim()
                 if (chatId.isBlank() || !chatId.matches(validIdRegex)) return@forEach
@@ -768,17 +794,8 @@ internal class AuthCloudBackupDelegate(
                             "createdAt" to Timestamp(Date(safeSentMs)),
                         ).filterValues { it != null }
 
-                        try {
-                            db.collection("chats").document(chatId).collection("messages").document(msgId)
-                                .set(msgPayload).await()
-                            existingMsgIds.add(msgId)
-                            restoredOwnMessages++
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            failedOwnMessages++
-                            WesalCrashlytics.logWarning(ErrorDomain.STORAGE, "restore_own_msg_write", "Failed restoring message $msgId in chat $chatId", e)
-                        }
+                        existingMsgIds.add(msgId)
+                        pendingOwnMsgWrites.add(Triple(chatId, msgId, msgPayload))
                     } else if (msg.senderId.isNotBlank() && msg.senderId.matches(validIdRegex)) {
                         val archiveId = "${chatId}__${msgId}".replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(128)
                         if (archiveId in existingRestoredIds) return@forEach
@@ -807,16 +824,63 @@ internal class AuthCloudBackupDelegate(
                             "createdAt" to FieldValue.serverTimestamp(),
                         ).filterValues { it != null }
 
+                        existingRestoredIds.add(archiveId)
+                        pendingArchiveWrites.add(archiveId to archivePayload)
+                    }
+                }
+            }
+
+            pendingOwnMsgWrites.chunked(150).forEach { chunk ->
+                try {
+                    val batch = db.batch()
+                    chunk.forEach { (chatId, msgId, payload) ->
+                        val ref = db.collection("chats").document(chatId).collection("messages").document(msgId)
+                        batch.set(ref, payload)
+                    }
+                    batch.commit().await()
+                    restoredOwnMessages += chunk.size
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    WesalCrashlytics.logWarning(ErrorDomain.STORAGE, "restore_own_msg_batch", "Batch commit failed; falling back per message", e)
+                    chunk.forEach { (chatId, msgId, payload) ->
+                        try {
+                            db.collection("chats").document(chatId).collection("messages").document(msgId)
+                                .set(payload).await()
+                            restoredOwnMessages++
+                        } catch (innerCancel: CancellationException) {
+                            throw innerCancel
+                        } catch (innerErr: Exception) {
+                            failedOwnMessages++
+                            WesalCrashlytics.logWarning(ErrorDomain.STORAGE, "restore_own_msg_write", "Failed restoring message $msgId in chat $chatId", innerErr)
+                        }
+                    }
+                }
+            }
+
+            pendingArchiveWrites.chunked(150).forEach { chunk ->
+                try {
+                    val batch = db.batch()
+                    chunk.forEach { (archiveId, payload) ->
+                        val ref = db.collection("users").document(uid).collection("restoredMessages").document(archiveId)
+                        batch.set(ref, payload)
+                    }
+                    batch.commit().await()
+                    archivedPeerMessages += chunk.size
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    WesalCrashlytics.logWarning(ErrorDomain.STORAGE, "restore_archive_msg_batch", "Archive batch commit failed; falling back per message", e)
+                    chunk.forEach { (archiveId, payload) ->
                         try {
                             db.collection("users").document(uid).collection("restoredMessages").document(archiveId)
-                                .set(archivePayload).await()
-                            existingRestoredIds.add(archiveId)
+                                .set(payload).await()
                             archivedPeerMessages++
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
+                        } catch (innerCancel: CancellationException) {
+                            throw innerCancel
+                        } catch (innerErr: Exception) {
                             failedArchivedMessages++
-                            WesalCrashlytics.logWarning(ErrorDomain.STORAGE, "restore_archive_msg_write", "Failed archiving peer message $archiveId", e)
+                            WesalCrashlytics.logWarning(ErrorDomain.STORAGE, "restore_archive_msg_write", "Failed archiving peer message $archiveId", innerErr)
                         }
                     }
                 }

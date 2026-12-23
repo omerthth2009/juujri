@@ -770,9 +770,15 @@ class AuthenticationManager(
                         sessionWriteMutex.withLock {
                             if (sessionGeneration.get() == transitionEpoch && authGateway.currentAccount == null) {
                                 runCatching { sessionStore.setAutoSignInSuppressed(true) }
-                                    .onFailure { Log.w(AUTH_LOG_TAG, "Failed persisting autoSignInSuppressed: ${it.message}") }
+                                    .onFailure {
+                                        if (it is CancellationException) throw it
+                                        Log.w(AUTH_LOG_TAG, "Failed persisting autoSignInSuppressed: ${it.message}")
+                                    }
                                 runCatching { sessionStore.clearCachedAuthSession() }
-                                    .onFailure { Log.w(AUTH_LOG_TAG, "Failed clearing cached session: ${it.message}") }
+                                    .onFailure {
+                                        if (it is CancellationException) throw it
+                                        Log.w(AUTH_LOG_TAG, "Failed clearing cached session: ${it.message}")
+                                    }
                             }
                         }
                         ensureLocalStateClearedForTransition(prevUid, null, preserveAutoSignInSuppressed = true)
@@ -783,7 +789,10 @@ class AuthenticationManager(
                         sessionWriteMutex.withLock {
                             if (sessionGeneration.get() == transitionEpoch && authGateway.currentAccount?.uid == newUid) {
                                 runCatching { sessionStore.clearCachedAuthSession() }
-                                    .onFailure { Log.w(AUTH_LOG_TAG, "Failed clearing previous cached session: ${it.message}") }
+                                    .onFailure {
+                                        if (it is CancellationException) throw it
+                                        Log.w(AUTH_LOG_TAG, "Failed clearing previous cached session: ${it.message}")
+                                    }
                             }
                         }
                         profileLinkStatus.value = ProfileLinkStatus(uid = newUid, isSyncing = true)
@@ -797,9 +806,15 @@ class AuthenticationManager(
                             authGateway.currentAccount?.uid == account.uid
                         ) {
                             runCatching { sessionStore.setGuestModeActive(false) }
-                                .onFailure { Log.w(AUTH_LOG_TAG, "Failed clearing guest mode flag: ${it.message}") }
+                                .onFailure {
+                                    if (it is CancellationException) throw it
+                                    Log.w(AUTH_LOG_TAG, "Failed clearing guest mode flag: ${it.message}")
+                                }
                             runCatching { sessionStore.setAutoSignInSuppressed(false) }
-                                .onFailure { Log.w(AUTH_LOG_TAG, "Failed clearing autoSignInSuppressed flag: ${it.message}") }
+                                .onFailure {
+                                    if (it is CancellationException) throw it
+                                    Log.w(AUTH_LOG_TAG, "Failed clearing autoSignInSuppressed flag: ${it.message}")
+                                }
                         }
                     }
                     linkAccountInternal(account, forceRefresh = prevUid != null && prevUid != newUid)
@@ -826,6 +841,7 @@ class AuthenticationManager(
                                     providerId = account.providerId,
                                 )
                             }.onFailure { err ->
+                                if (err is CancellationException) throw err
                                 Log.w(AUTH_LOG_TAG, "Failed saving cached auth session: ${err.message}")
                             }
                         }
@@ -947,7 +963,10 @@ class AuthenticationManager(
                     sessionWriteMutex.withLock {
                         if (sessionGeneration.get() == exchangeEpoch && authGateway.currentAccount?.uid == account.uid) {
                             runCatching { sessionStore.clearCachedAuthSession() }
-                                .onFailure { Log.w(AUTH_LOG_TAG, "Failed clearing cached session on account swap: ${it.message}") }
+                                .onFailure {
+                                    if (it is CancellationException) throw it
+                                    Log.w(AUTH_LOG_TAG, "Failed clearing cached session on account swap: ${it.message}")
+                                }
                         }
                     }
                     profileLinkStatus.value = ProfileLinkStatus(uid = account.uid, isSyncing = true)
@@ -961,9 +980,15 @@ class AuthenticationManager(
                         authGateway.currentAccount?.uid == account.uid
                     ) {
                         runCatching { sessionStore.setAutoSignInSuppressed(false) }
-                            .onFailure { Log.w(AUTH_LOG_TAG, "Failed clearing autoSignInSuppressed: ${it.message}") }
+                            .onFailure {
+                                if (it is CancellationException) throw it
+                                Log.w(AUTH_LOG_TAG, "Failed clearing autoSignInSuppressed: ${it.message}")
+                            }
                         runCatching { sessionStore.setGuestModeActive(false) }
-                            .onFailure { Log.w(AUTH_LOG_TAG, "Failed clearing guestModeActive: ${it.message}") }
+                            .onFailure {
+                                if (it is CancellationException) throw it
+                                Log.w(AUTH_LOG_TAG, "Failed clearing guestModeActive: ${it.message}")
+                            }
                     }
                 }
                 linkAccountInternal(account, forceRefresh = previousUid != null && previousUid != account.uid)
@@ -1176,6 +1201,7 @@ class AuthenticationManager(
                             providerId = expectedAccount.providerId,
                         )
                     }.onFailure { err ->
+                        if (err is CancellationException) throw err
                         Log.w(AUTH_LOG_TAG, "Failed saving cached auth session after claimUsername: ${err.message}")
                     }
                 }

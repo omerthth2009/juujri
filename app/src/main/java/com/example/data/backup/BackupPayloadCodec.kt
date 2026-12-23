@@ -182,75 +182,88 @@ object BackupPayloadCodec {
         messagesByChat: Map<String, List<Message>>,
         maxChunkChars: Int = DEFAULT_MAX_CHUNK_CHARS,
     ): List<EncodedBackupChunk> {
-        val safeMax = maxChunkChars.coerceIn(2_000, 185_000)
-        val records = mutableListOf<Pair<String, JSONObject>>()
+        val chunks = mutableListOf<EncodedBackupChunk>()
+        forEachChunk(
+            contacts = contacts,
+            chats = chats,
+            messagesByChat = messagesByChat,
+            maxChunkChars = maxChunkChars,
+        ) { chunk -> chunks.add(chunk) }
+        return chunks
+    }
 
-        contacts.forEach { c ->
+    inline fun forEachChunk(
+        contacts: List<ContactRecord>,
+        chats: List<Chat>,
+        messagesByChat: Map<String, List<Message>>,
+        maxChunkChars: Int = DEFAULT_MAX_CHUNK_CHARS,
+        onChunk: (EncodedBackupChunk) -> Unit,
+    ): Int {
+        val accumulator = ChunkAccumulator(maxChunkChars)
+        var emittedCount = 0
+
+        for (c in contacts) {
             if (c.uid.isNotBlank()) {
-                records.add(
-                    "contact" to JSONObject().apply {
-                        put("uid", c.uid.take(128))
-                        put("displayName", c.displayName.ifBlank { "مستخدم وصال" }.take(60))
-                        c.username?.takeIf { it.isNotBlank() }?.let { put("username", it.take(30)) }
-                        c.normalizedUsername?.takeIf { it.isNotBlank() }?.let { put("normalizedUsername", it.take(30)) }
-                    }
-                )
-            }
-        }
-
-        chats.forEach { chat ->
-            if (chat.id.isNotBlank()) {
-                records.add("chat" to encodeChat(chat))
-            }
-        }
-
-        chats.forEach { chat ->
-            val chatMessages = messagesByChat[chat.id].orEmpty()
-            chatMessages.forEach { msg ->
-                if (msg.id.isNotBlank()) {
-                    records.add("message" to encodeMessage(msg))
+                accumulator.addContact(c)?.let { flushed ->
+                    onChunk(flushed)
+                    emittedCount++
                 }
             }
         }
 
-        if (records.isEmpty()) {
-            val emptyPayload = JSONObject().apply {
-                put("contacts", JSONArray())
-                put("chats", JSONArray())
-                put("messages", JSONArray())
-            }.toString()
-            return listOf(EncodedBackupChunk(chunkIndex = 0, itemCount = 0, payloadJson = emptyPayload))
+        for (chat in chats) {
+            if (chat.id.isNotBlank()) {
+                accumulator.addChat(chat)?.let { flushed ->
+                    onChunk(flushed)
+                    emittedCount++
+                }
+            }
         }
 
-        val chunks = mutableListOf<EncodedBackupChunk>()
-        var contactsArr = JSONArray()
-        var chatsArr = JSONArray()
-        var messagesArr = JSONArray()
-        var currentItemCount = 0
-        var estimatedBytes = 64
-
-        fun flushChunk() {
-            if (currentItemCount == 0 && chunks.isNotEmpty()) return
-            val payload = JSONObject().apply {
-                put("contacts", contactsArr)
-                put("chats", chatsArr)
-                put("messages", messagesArr)
-            }.toString()
-            chunks.add(
-                EncodedBackupChunk(
-                    chunkIndex = chunks.size,
-                    itemCount = currentItemCount,
-                    payloadJson = payload,
-                )
-            )
-            contactsArr = JSONArray()
-            chatsArr = JSONArray()
-            messagesArr = JSONArray()
-            currentItemCount = 0
-            estimatedBytes = 64
+        for (chat in chats) {
+            val chatMessages = messagesByChat[chat.id].orEmpty()
+            for (msg in chatMessages) {
+                if (msg.id.isNotBlank()) {
+                    accumulator.addMessage(msg)?.let { flushed ->
+                        onChunk(flushed)
+                        emittedCount++
+                    }
+                }
+            }
         }
 
-        records.forEach { (kind, jsonObj) ->
+        accumulator.finish(emittedCount)?.let { flushed ->
+            onChunk(flushed)
+            emittedCount++
+        }
+        return emittedCount
+    }
+
+    @PublishedApi
+    internal class ChunkAccumulator(maxChunkChars: Int) {
+        private val safeMax = maxChunkChars.coerceIn(2_000, 185_000)
+        private var emittedCount = 0
+        private var contactsArr = JSONArray()
+        private var chatsArr = JSONArray()
+        private var messagesArr = JSONArray()
+        private var currentItemCount = 0
+        private var estimatedBytes = 64
+
+        fun addContact(c: ContactRecord): EncodedBackupChunk? = add(
+            kind = "contact",
+            jsonObj = JSONObject().apply {
+                put("uid", c.uid.take(128))
+                put("displayName", c.displayName.ifBlank { "مستخدم وصال" }.take(60))
+                c.username?.takeIf { it.isNotBlank() }?.let { put("username", it.take(30)) }
+                c.normalizedUsername?.takeIf { it.isNotBlank() }?.let { put("normalizedUsername", it.take(30)) }
+            },
+        )
+
+        fun addChat(chat: Chat): EncodedBackupChunk? = add("chat", encodeChat(chat))
+
+        fun addMessage(msg: Message): EncodedBackupChunk? = add("message", encodeMessage(msg))
+
+        private fun add(kind: String, jsonObj: JSONObject): EncodedBackupChunk? {
             var serialized = jsonObj.toString()
             if (serialized.length + 128 > safeMax && kind == "message") {
                 jsonObj.remove("mediaBase64")
@@ -262,8 +275,10 @@ object BackupPayloadCodec {
                 serialized = jsonObj.toString()
             }
             val itemCost = serialized.length + 2
-            if (currentItemCount > 0 && estimatedBytes + itemCost > safeMax) {
-                flushChunk()
+            val flushed = if (currentItemCount > 0 && estimatedBytes + itemCost > safeMax) {
+                flush()
+            } else {
+                null
             }
             when (kind) {
                 "contact" -> contactsArr.put(jsonObj)
@@ -272,12 +287,32 @@ object BackupPayloadCodec {
             }
             currentItemCount++
             estimatedBytes += itemCost
+            return flushed
         }
 
-        if (currentItemCount > 0 || chunks.isEmpty()) {
-            flushChunk()
+        fun finish(alreadyEmitted: Int): EncodedBackupChunk? {
+            return if (currentItemCount > 0 || alreadyEmitted == 0) flush() else null
         }
-        return chunks
+
+        private fun flush(): EncodedBackupChunk {
+            val payload = JSONObject().apply {
+                put("contacts", contactsArr)
+                put("chats", chatsArr)
+                put("messages", messagesArr)
+            }.toString()
+            val chunk = EncodedBackupChunk(
+                chunkIndex = emittedCount,
+                itemCount = currentItemCount,
+                payloadJson = payload,
+            )
+            emittedCount++
+            contactsArr = JSONArray()
+            chatsArr = JSONArray()
+            messagesArr = JSONArray()
+            currentItemCount = 0
+            estimatedBytes = 64
+            return chunk
+        }
     }
 
     fun decodeChunks(payloadJsons: List<String>): DecodedBackupBundle {
