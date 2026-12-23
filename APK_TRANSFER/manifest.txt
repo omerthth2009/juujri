@@ -1,0 +1,9 @@
+Original filename: Wesal.apk
+Package ID: com.wesal.messaging.wesalff549
+Version: 1.0 (versionCode 1)
+Original byte size: 53789106
+Original SHA-256: b94a55f1ae4615a716bd031b20cc04d3e2f85dd51b2581890645b555d2e1791d
+Encoding format: Standard Base64 (RFC 4648, no line breaks)
+Number of parts: 18
+Reconstruction order: part_001.txt, part_002.txt, part_003.txt, part_004.txt, part_005.txt, part_006.txt, part_007.txt, part_008.txt, part_009.txt, part_010.txt, part_011.txt, part_012.txt, part_013.txt, part_014.txt, part_015.txt, part_016.txt, part_017.txt, part_018.txt
+Offline browser reconstructor: rebuild.html

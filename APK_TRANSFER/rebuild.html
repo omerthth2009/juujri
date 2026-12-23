@@ -1,0 +1,820 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Wesal.apk Offline Reconstructor (18 Parts)</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b1220;
+      --card: #131c31;
+      --card2: #0f172a;
+      --border: #25324d;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 12px;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    .wrap {
+      max-width: 680px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding-bottom: 32px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px;
+    }
+    h1 {
+      margin: 0 0 6px;
+      font-size: 1.2rem;
+    }
+    h2 {
+      margin: 0 0 8px;
+      font-size: 1.02rem;
+    }
+    p { margin: 6px 0; color: var(--muted); font-size: 0.9rem; }
+    .meta {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.78rem;
+      background: #090f1a;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px;
+      word-break: break-all;
+      color: #cbd5e1;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      min-height: 48px;
+      padding: 10px 14px;
+      border-radius: 11px;
+      border: none;
+      font-size: 0.96rem;
+      font-weight: 700;
+      cursor: pointer;
+      text-decoration: none;
+      text-align: center;
+      transition: opacity 0.15s ease;
+    }
+    .btn:disabled,
+    .btn[aria-disabled="true"] {
+      opacity: 0.42;
+      cursor: not-allowed;
+      pointer-events: none;
+    }
+    .btn-primary {
+      background: var(--accent);
+      color: #06131f;
+    }
+    .btn-secondary {
+      background: #1e293b;
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .btn-download {
+      background: var(--ok);
+      color: #041d0c;
+      margin-top: 10px;
+      min-height: 54px;
+      font-size: 1.05rem;
+    }
+    .btn-sm {
+      width: auto;
+      min-height: 40px;
+      padding: 6px 12px;
+      font-size: 0.85rem;
+      border-radius: 9px;
+    }
+    progress {
+      width: 100%;
+      height: 14px;
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .status {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-size: 0.88rem;
+      background: #090f1a;
+      border: 1px solid var(--border);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .status.ok { border-color: var(--ok); color: #bbf7d0; }
+    .status.warn { border-color: var(--warn); color: #fde68a; }
+    .status.err { border-color: var(--err); color: #fecaca; }
+
+    .part-card {
+      background: var(--card2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+      margin-top: 10px;
+    }
+    .part-card.verified {
+      border-color: var(--ok);
+    }
+    .part-card.error {
+      border-color: var(--err);
+    }
+    .part-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+    .part-title {
+      font-weight: 700;
+      font-size: 0.94rem;
+    }
+    .badge {
+      font-size: 0.76rem;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: #1e293b;
+      color: var(--muted);
+    }
+    .badge.ok {
+      background: rgba(34, 197, 94, 0.18);
+      color: #86efac;
+    }
+    .badge.err {
+      background: rgba(239, 68, 68, 0.18);
+      color: #fca5a5;
+    }
+    .part-actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+    textarea.part-input {
+      width: 100%;
+      min-height: 68px;
+      padding: 8px 10px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: #060b14;
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.8rem;
+      resize: vertical;
+    }
+    textarea.part-input.hidden-input {
+      display: none;
+    }
+    .part-msg {
+      margin-top: 6px;
+      font-size: 0.8rem;
+      color: var(--muted);
+      word-break: break-word;
+    }
+    .part-msg.ok { color: #86efac; }
+    .part-msg.err { color: #fca5a5; }
+    .sticky-bar {
+      position: sticky;
+      top: 8px;
+      z-index: 10;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    }
+    details {
+      margin-top: 4px;
+    }
+    summary {
+      cursor: pointer;
+      font-weight: 600;
+      color: var(--accent);
+      font-size: 0.9rem;
+    }
+    label.file-btn {
+      position: relative;
+      overflow: hidden;
+      margin-top: 10px;
+    }
+    input[type="file"] {
+      position: absolute;
+      inset: 0;
+      opacity: 0;
+      width: 100%;
+      height: 100%;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>Wesal.apk Offline Reconstructor / إعادة تجميع Wesal.apk</h1>
+      <p>
+        100% offline in your phone browser. Paste all 18 Base64 parts (<code>part_001.txt</code> … <code>part_018.txt</code>) in order.
+        Each part is decoded directly into a single binary buffer to keep phone memory low, verified against its exact SHA-256, and unlocked for download only after the full APK SHA-256 matches.
+      </p>
+      <div class="meta">
+        File: <strong>Wesal.apk</strong> | Package: <strong>com.wesal.messaging.wesalff549</strong><br />
+        Expected Size: <strong>53,789,106 bytes</strong> (18 parts)<br />
+        Expected SHA-256: <span id="expectedHash">b94a55f1ae4615a716bd031b20cc04d3e2f85dd51b2581890645b555d2e1791d</span>
+      </div>
+    </div>
+
+    <div class="card sticky-bar">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">
+        <strong>Progress / التقدم: <span id="partsCounter">0 / 18</span> parts verified</strong>
+        <button id="clearAllBtn" class="btn btn-secondary btn-sm" type="button">Reset All</button>
+      </div>
+      <progress id="progressBar" value="0" max="100"></progress>
+      <div style="margin-top:10px;">
+        <button id="verifyBuildBtn" class="btn btn-primary" type="button" disabled>
+          Verify SHA-256 &amp; Unlock Download (0 / 18)
+        </button>
+        <a id="downloadLink" class="btn btn-download" download="Wesal.apk" href="#" aria-disabled="true">
+          Download Wesal.apk (Locked until SHA-256 verified)
+        </a>
+      </div>
+      <div id="statusBox" class="status">Paste each part from APK_TRANSFER/ into its matching box below (01 to 18).</div>
+    </div>
+
+    <div class="card">
+      <h2>18 Numbered Part Inputs (Paste Mode) / حقول اللصق المرقمة (1 – 18)</h2>
+      <p>
+        Open <code>APK_TRANSFER/part_001.txt</code> … <code>part_018.txt</code> in AI Studio, copy each file's text, and paste it into its matching numbered box (or tap <strong>Paste</strong>). Each box immediately checks order &amp; SHA-256 and frees the text string from RAM.
+      </p>
+      <div id="partsContainer"></div>
+    </div>
+
+    <div class="card">
+      <details>
+        <summary>Optional: Load .txt Files Directly Instead of Pasting (If Exported)</summary>
+        <label class="btn btn-secondary file-btn" for="partsPicker">
+          Select part_001.txt – part_018.txt Files
+          <input id="partsPicker" type="file" multiple accept=".txt,text/plain" />
+        </label>
+      </details>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const EXPECTED_FILENAME = "Wesal.apk";
+      const EXPECTED_SIZE = 53789106;
+      const EXPECTED_SHA256 = "b94a55f1ae4615a716bd031b20cc04d3e2f85dd51b2581890645b555d2e1791d";
+      const EXPECTED_MIME = "application/vnd.android.package-archive";
+      const CHUNK_RAW_BYTES = 3000000;
+
+      // Authoritative part manifest from APK_TRANSFER/manifest.json
+      const PART_SPECS = [
+        { index: 1,  filename: "part_001.txt", base64Bytes: 4000000, decodedBytes: 3000000, offset: 0,        sha256: "00fce887f2adad601507a579988ea47205f63c697cdb4b85cdeecc69588cc8fe" },
+        { index: 2,  filename: "part_002.txt", base64Bytes: 4000000, decodedBytes: 3000000, offset: 3000000,  sha256: "765658dfde891f6be1c4bb9bd4f7c4803e6db325c6d8350178269e52630db90b" },
+        { index: 3,  filename: "part_003.txt", base64Bytes: 4000000, decodedBytes: 3000000, offset: 6000000,  sha256: "11402b774e873e8e865d951efa7a1a2ff609917247f1cf2037a65334390b6a32" },
+        { index: 4,  filename: "part_004.txt", base64Bytes: 4000000, decodedBytes: 3000000, offset: 9000000,  sha256: "2c30d3c01dce482e822fcefb58e566ca128d6b85f4e37f7e21527ce9ddd76251" },
+        { index: 5,  filename: "part_005.txt", base64Bytes: 4000000, decodedBytes: 3000000, offset: 12000000, sha256: "24db5f9d358d517133588e263a8ee681762f2fb2f2dc1e130a3f5c823660654e" },
+        { index: 6,  filename: "part_006.txt", base64Bytes: 4000000, decodedBytes: 3000000, offset: 15000000, sha256: "69c01925ac1ff049ad2b358302ac8038c435e6dd9d70beb9925b8ea00ed0ff4c" },
+        { index: 7,  filename: "part_007.txt", base64Bytes: 4000000, decodedBytes: 3000000, offset: 18000000, sha256: "e78db8dd6fafaab2f825f5ebf13784bbcefc49781682cdcb77523d49ec21913d" },
+        { index: 8,  filename: "part_008.txt", base64Bytes: 4000000, decodedBytes: 3000000, offset: 21000000, sha256: "a3289ca6abf6dc51a7376ee2bbc2e7f0dad0c2f85c0dc376466a0c145adeb2d4" },
+        { index: 9,  filename: "part_009.txt", base64Bytes: 4000000, decodedBytes: 3000000, offset: 24000000, sha256: "68d80e102cfddfa3331f7a9bce85e94638d59603dadb1e599e0168b2650fd33e" },
+        { index: 10, filename: "part_010.txt", base64Bytes: 4000000, decodedBytes: 3000000, offset: 27000000, sha256: "0a432810ecfa933a7582366526bb883988152a6b7f5848723e95f9b6dab8fa1d" },
+        { index: 11, filename: "part_011.txt", base64Bytes: 4000000, decodedBytes: 3000000, offset: 30000000, sha256: "127c91e1cd9f16a50c023e779b76ddf6d884767625d55a0093623b3c111b14e4" },
+        { index: 12, filename: "part_012.txt", base64Bytes: 4000000, decodedBytes: 3000000, offset: 33000000, sha256: "c5d4c6f41181e80a9b6dad032b4d5c05a73bc4c04bc543341c47cf9c228ad15a" },
+        { index: 13, filename: "part_013.txt", base64Bytes: 4000000, decodedBytes: 3000000, offset: 36000000, sha256: "2b43c93ddbee61c12cf4d3f8eadbd92238a97832e9b433ddc73586d8e2c99728" },
+        { index: 14, filename: "part_014.txt", base64Bytes: 4000000, decodedBytes: 3000000, offset: 39000000, sha256: "8b92570ee32f3659b95b5f37a02db7161f9f46b85fabcf719393ab9e30c56ce6" },
+        { index: 15, filename: "part_015.txt", base64Bytes: 4000000, decodedBytes: 3000000, offset: 42000000, sha256: "46f4133138bc2027fa507952519c48f5ecf86c96c94776ed5d430505c8e116b2" },
+        { index: 16, filename: "part_016.txt", base64Bytes: 4000000, decodedBytes: 3000000, offset: 45000000, sha256: "0683fa04f3484d3b5e40fc9ac98766840e5860a365d66f212b90909c58b914d1" },
+        { index: 17, filename: "part_017.txt", base64Bytes: 4000000, decodedBytes: 3000000, offset: 48000000, sha256: "c1a28fbba875e0db0aa20c2483afa20d8a555655409c54af0ed9185574a3f1be" },
+        { index: 18, filename: "part_018.txt", base64Bytes: 3718808, decodedBytes: 2789106, offset: 51000000, sha256: "0f5be46d760fdea780ff660e6bb7b72673dd558d15af5d9c7f82a6b87a4b856e" }
+      ];
+      const EXPECTED_PARTS = PART_SPECS.length;
+
+      // Single binary buffer allocated lazily on first verified part (~53.8 MB)
+      let apkBuffer = null;
+      const verifiedFlags = new Uint8Array(EXPECTED_PARTS);
+      let currentBlobUrl = null;
+      let isHashVerified = false;
+
+      const partsContainer = document.getElementById("partsContainer");
+      const partsCounter = document.getElementById("partsCounter");
+      const progressBar = document.getElementById("progressBar");
+      const verifyBuildBtn = document.getElementById("verifyBuildBtn");
+      const downloadLink = document.getElementById("downloadLink");
+      const statusBox = document.getElementById("statusBox");
+      const clearAllBtn = document.getElementById("clearAllBtn");
+      const partsPicker = document.getElementById("partsPicker");
+
+      function ensureApkBuffer() {
+        if (!apkBuffer) apkBuffer = new Uint8Array(EXPECTED_SIZE);
+        return apkBuffer;
+      }
+
+      function setStatus(msg, cls) {
+        statusBox.textContent = msg;
+        statusBox.className = "status" + (cls ? " " + cls : "");
+      }
+
+      function lockDownload() {
+        isHashVerified = false;
+        if (currentBlobUrl) {
+          URL.revokeObjectURL(currentBlobUrl);
+          currentBlobUrl = null;
+        }
+        downloadLink.href = "#";
+        downloadLink.setAttribute("aria-disabled", "true");
+        downloadLink.textContent = "Download Wesal.apk (Locked until SHA-256 verified)";
+      }
+
+      function countVerified() {
+        let count = 0;
+        for (let i = 0; i < EXPECTED_PARTS; i++) count += verifiedFlags[i];
+        return count;
+      }
+
+      function updateGlobalProgress() {
+        const done = countVerified();
+        partsCounter.textContent = done + " / " + EXPECTED_PARTS;
+        if (!isHashVerified) {
+          progressBar.value = Math.round((done / EXPECTED_PARTS) * 90);
+        }
+        verifyBuildBtn.disabled = done !== EXPECTED_PARTS;
+        verifyBuildBtn.textContent = done === EXPECTED_PARTS
+          ? "All 18 Parts Ready — Tap to Verify SHA-256 & Download"
+          : "Verify SHA-256 & Unlock Download (" + done + " / " + EXPECTED_PARTS + ")";
+      }
+
+      // Base64 lookup table
+      const B64_LOOKUP = new Uint8Array(256);
+      B64_LOOKUP.fill(255);
+      const ALPHA = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+      for (let i = 0; i < ALPHA.length; i++) B64_LOOKUP[ALPHA.charCodeAt(i)] = i;
+      B64_LOOKUP[61] = 254; // '='
+
+      function decodeBase64Into(str, target, targetOffset) {
+        const len = str.length;
+        let cleanCount = 0;
+        for (let i = 0; i < len; i++) {
+          if (str.charCodeAt(i) > 32) cleanCount++;
+        }
+        if (cleanCount === 0 || cleanCount % 4 !== 0) {
+          throw new Error("Invalid Base64 length (" + cleanCount + " non-whitespace chars)");
+        }
+        let pos = targetOffset;
+        let q0 = 0, q1 = 0, q2 = 0, q3 = 0, qIdx = 0;
+        for (let i = 0; i < len; i++) {
+          const code = str.charCodeAt(i);
+          if (code <= 32) continue;
+          const v = code < 256 ? B64_LOOKUP[code] : 255;
+          if (v === 255) throw new Error("Invalid Base64 character at index " + i);
+          if (qIdx === 0) q0 = v;
+          else if (qIdx === 1) q1 = v;
+          else if (qIdx === 2) q2 = v;
+          else {
+            q3 = v;
+            target[pos++] = (q0 << 2) | (q1 >> 4);
+            if (q2 !== 254) {
+              target[pos++] = ((q1 & 15) << 4) | (q2 >> 2);
+              if (q3 !== 254) {
+                target[pos++] = ((q2 & 3) << 6) | q3;
+              }
+            }
+            qIdx = -1;
+          }
+          qIdx++;
+        }
+        return pos - targetOffset;
+      }
+
+      // Streaming/pure-JS SHA-256 for any Uint8Array
+      function sha256PureJs(bytes) {
+        const K = new Uint32Array([
+          0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+          0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+          0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+          0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+          0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+          0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+          0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+          0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+        ]);
+        const H = new Uint32Array([
+          0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,
+          0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19
+        ]);
+        const W = new Uint32Array(64);
+        const len = bytes.length;
+        const bitLenHi = Math.floor((len * 8) / 0x100000000);
+        const bitLenLo = (len * 8) >>> 0;
+        const totalBlocks = Math.ceil((len + 9) / 64);
+        const block = new Uint8Array(64);
+        function rotr(x, n) { return (x >>> n) | (x << (32 - n)); }
+
+        for (let b = 0; b < totalBlocks; b++) {
+          const offset = b * 64;
+          if (offset + 64 <= len) {
+            for (let i = 0; i < 16; i++) {
+              const p = offset + i * 4;
+              W[i] = (bytes[p] << 24) | (bytes[p + 1] << 16) | (bytes[p + 2] << 8) | bytes[p + 3];
+            }
+          } else {
+            block.fill(0);
+            for (let i = 0; i < 64 && offset + i < len; i++) block[i] = bytes[offset + i];
+            if (len >= offset && len < offset + 64) block[len - offset] = 0x80;
+            if (b === totalBlocks - 1) {
+              block[56] = (bitLenHi >>> 24) & 0xff;
+              block[57] = (bitLenHi >>> 16) & 0xff;
+              block[58] = (bitLenHi >>> 8) & 0xff;
+              block[59] = bitLenHi & 0xff;
+              block[60] = (bitLenLo >>> 24) & 0xff;
+              block[61] = (bitLenLo >>> 16) & 0xff;
+              block[62] = (bitLenLo >>> 8) & 0xff;
+              block[63] = bitLenLo & 0xff;
+            }
+            for (let i = 0; i < 16; i++) {
+              const p = i * 4;
+              W[i] = (block[p] << 24) | (block[p + 1] << 16) | (block[p + 2] << 8) | block[p + 3];
+            }
+          }
+          for (let i = 16; i < 64; i++) {
+            const s0 = rotr(W[i - 15], 7) ^ rotr(W[i - 15], 18) ^ (W[i - 15] >>> 3);
+            const s1 = rotr(W[i - 2], 17) ^ rotr(W[i - 2], 19) ^ (W[i - 2] >>> 10);
+            W[i] = (W[i - 16] + s0 + W[i - 7] + s1) | 0;
+          }
+          let a = H[0], b0 = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
+          for (let i = 0; i < 64; i++) {
+            const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+            const ch = (e & f) ^ (~e & g);
+            const temp1 = (h + S1 + ch + K[i] + W[i]) | 0;
+            const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+            const maj = (a & b0) ^ (a & c) ^ (b0 & c);
+            const temp2 = (S0 + maj) | 0;
+            h = g; g = f; f = e; e = (d + temp1) | 0;
+            d = c; c = b0; b0 = a; a = (temp1 + temp2) | 0;
+          }
+          H[0] = (H[0] + a) | 0; H[1] = (H[1] + b0) | 0; H[2] = (H[2] + c) | 0; H[3] = (H[3] + d) | 0;
+          H[4] = (H[4] + e) | 0; H[5] = (H[5] + f) | 0; H[6] = (H[6] + g) | 0; H[7] = (H[7] + h) | 0;
+        }
+        let hex = "";
+        for (let i = 0; i < 8; i++) hex += (H[i] >>> 0).toString(16).padStart(8, "0");
+        return hex;
+      }
+
+      // Compute SHA-256 of Base64 string (stripping any whitespace) in ASCII bytes without duplicating the APK
+      async function sha256OfBase64Text(str) {
+        let cleanLen = 0;
+        for (let i = 0; i < str.length; i++) {
+          if (str.charCodeAt(i) > 32) cleanLen++;
+        }
+        const ascii = new Uint8Array(cleanLen);
+        let p = 0;
+        for (let i = 0; i < str.length; i++) {
+          const code = str.charCodeAt(i);
+          if (code > 32) {
+            if (code > 127) throw new Error("Unexpected non-ASCII character at index " + i);
+            ascii[p++] = code;
+          }
+        }
+        return await computeSha256(ascii);
+      }
+
+      async function computeSha256(bytes) {
+        if (typeof window !== "undefined" && window.crypto && window.crypto.subtle && typeof window.crypto.subtle.digest === "function") {
+          try {
+            const buf = await window.crypto.subtle.digest("SHA-256", bytes);
+            return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, "0")).join("");
+          } catch (_) {}
+        }
+        return sha256PureJs(bytes);
+      }
+
+      const partUi = [];
+
+      function setPartError(spec, message) {
+        const ui = partUi[spec.index - 1];
+        verifiedFlags[spec.index - 1] = 0;
+        if (apkBuffer) {
+          apkBuffer.fill(0, spec.offset, spec.offset + spec.decodedBytes);
+        }
+        ui.textarea.value = "";
+        ui.textarea.classList.remove("hidden-input");
+        ui.pasteBtn.disabled = false;
+        ui.card.classList.remove("verified");
+        ui.card.classList.add("error");
+        ui.badge.className = "badge err";
+        ui.badge.textContent = "Error";
+        ui.msg.className = "part-msg err";
+        ui.msg.textContent = message;
+        lockDownload();
+        updateGlobalProgress();
+      }
+
+      function uiFocusFallback(spec, message) {
+        const ui = partUi[spec.index - 1];
+        ui.msg.className = "part-msg";
+        ui.msg.textContent = message;
+        ui.textarea.classList.remove("hidden-input");
+        ui.textarea.focus();
+      }
+
+      function clearPart(spec) {
+        const ui = partUi[spec.index - 1];
+        verifiedFlags[spec.index - 1] = 0;
+        if (apkBuffer) {
+          apkBuffer.fill(0, spec.offset, spec.offset + spec.decodedBytes);
+        }
+        ui.card.classList.remove("verified", "error");
+        ui.badge.className = "badge";
+        ui.badge.textContent = "Pending";
+        ui.msg.className = "part-msg";
+        ui.msg.textContent = "Expects " + spec.filename + " (" + spec.base64Bytes.toLocaleString() + " Base64 chars)";
+        ui.textarea.value = "";
+        ui.textarea.classList.remove("hidden-input");
+        ui.pasteBtn.disabled = false;
+        lockDownload();
+        updateGlobalProgress();
+      }
+
+      async function ingestPartText(spec, rawText) {
+        lockDownload();
+        const ui = partUi[spec.index - 1];
+        const trimmedCheck = rawText || "";
+        let cleanLen = 0;
+        for (let i = 0; i < trimmedCheck.length; i++) {
+          if (trimmedCheck.charCodeAt(i) > 32) cleanLen++;
+        }
+        if (cleanLen === 0) {
+          clearPart(spec);
+          return;
+        }
+        if (cleanLen !== spec.base64Bytes) {
+          // Helpful hint if they pasted part 18 (3,718,808 chars) into parts 1..17 or truncated copy
+          setPartError(
+            spec,
+            "Length mismatch for " + spec.filename + ": got " + cleanLen.toLocaleString() +
+            " Base64 chars, expected " + spec.base64Bytes.toLocaleString() + ". Make sure you copied the full file."
+          );
+          return;
+        }
+
+        ui.msg.className = "part-msg";
+        ui.msg.textContent = "Checking " + spec.filename + " hash & order…";
+        await new Promise(r => setTimeout(r, 0));
+
+        const textSha = await sha256OfBase64Text(trimmedCheck);
+        if (textSha !== spec.sha256) {
+          const actualMatch = PART_SPECS.find(p => p.sha256 === textSha);
+          if (actualMatch) {
+            setPartError(
+              spec,
+              "Wrong field order! You pasted " + actualMatch.filename +
+              " into Part " + String(spec.index).padStart(2, "0") +
+              " (" + spec.filename + "). Clear and paste into Part " + String(actualMatch.index).padStart(2, "0") + "."
+            );
+          } else {
+            setPartError(
+              spec,
+              "Content mismatch for " + spec.filename + ": pasted text SHA-256 (" + textSha.slice(0, 12) +
+              "…) does not match expected " + spec.sha256.slice(0, 12) + "…"
+            );
+          }
+          return;
+        }
+
+        // Decode directly into the single preallocated 53,789,106-byte buffer
+        const buf = ensureApkBuffer();
+        const written = decodeBase64Into(trimmedCheck, buf, spec.offset);
+        if (written !== spec.decodedBytes) {
+          setPartError(spec, "Decoded size mismatch for " + spec.filename + ": got " + written + ", expected " + spec.decodedBytes);
+          return;
+        }
+
+        // Free huge DOM textarea string immediately to keep mobile RAM low
+        ui.textarea.value = "";
+        ui.textarea.classList.add("hidden-input");
+        ui.pasteBtn.disabled = true;
+
+        verifiedFlags[spec.index - 1] = 1;
+        ui.card.classList.remove("error");
+        ui.card.classList.add("verified");
+        ui.badge.className = "badge ok";
+        ui.badge.textContent = "Verified ✓";
+        ui.msg.className = "part-msg ok";
+        ui.msg.textContent = spec.filename + " verified (" + spec.decodedBytes.toLocaleString() + " bytes decoded into buffer, RAM freed).";
+
+        updateGlobalProgress();
+        const done = countVerified();
+        if (done === EXPECTED_PARTS) {
+          setStatus("All 18 parts verified in order! Tap 'Verify SHA-256 & Unlock Download' (auto-verifying now…)", "ok");
+          await verifyFullApkAndUnlock();
+        } else {
+          setStatus("Verified " + done + " / " + EXPECTED_PARTS + " parts. Continue with the remaining numbered parts.", "");
+        }
+      }
+
+      async function verifyFullApkAndUnlock() {
+        const done = countVerified();
+        if (done !== EXPECTED_PARTS || !apkBuffer) {
+          setStatus("Cannot verify yet: " + done + " of " + EXPECTED_PARTS + " parts verified.", "warn");
+          return;
+        }
+        verifyBuildBtn.disabled = true;
+        progressBar.value = 94;
+        setStatus("Verifying full APK SHA-256 across 53,789,106 bytes…", "");
+        await new Promise(r => setTimeout(r, 0));
+
+        const fullSha = await computeSha256(apkBuffer);
+        if (fullSha !== EXPECTED_SHA256) {
+          progressBar.value = 0;
+          lockDownload();
+          verifyBuildBtn.disabled = false;
+          setStatus(
+            "FINAL SHA-256 MISMATCH! Download remains locked.\nComputed: " + fullSha + "\nExpected: " + EXPECTED_SHA256,
+            "err"
+          );
+          return;
+        }
+
+        progressBar.value = 100;
+        isHashVerified = true;
+        if (currentBlobUrl) URL.revokeObjectURL(currentBlobUrl);
+        const blob = new Blob([apkBuffer], { type: EXPECTED_MIME });
+        currentBlobUrl = URL.createObjectURL(blob);
+        downloadLink.href = currentBlobUrl;
+        downloadLink.download = EXPECTED_FILENAME;
+        downloadLink.removeAttribute("aria-disabled");
+        downloadLink.textContent = "Download Verified Wesal.apk (53,789,106 bytes) ✓";
+        verifyBuildBtn.disabled = false;
+
+        setStatus(
+          "EXACT APK SHA-256 VERIFIED!\n" +
+          "Filename: Wesal.apk\n" +
+          "Size: " + apkBuffer.length.toLocaleString() + " bytes\n" +
+          "SHA-256: " + fullSha + "\n" +
+          "Tap the green 'Download Verified Wesal.apk' button above to save to your phone.",
+          "ok"
+        );
+      }
+
+      // Build the 18 clearly numbered paste fields
+      for (const spec of PART_SPECS) {
+        const card = document.createElement("div");
+        card.className = "part-card";
+        card.id = "partCard_" + spec.index;
+
+        const head = document.createElement("div");
+        head.className = "part-head";
+
+        const title = document.createElement("div");
+        title.className = "part-title";
+        title.textContent = "Part " + String(spec.index).padStart(2, "0") + " / 18 — " + spec.filename;
+
+        const badge = document.createElement("span");
+        badge.className = "badge";
+        badge.textContent = "Pending";
+
+        head.appendChild(title);
+        head.appendChild(badge);
+
+        const actions = document.createElement("div");
+        actions.className = "part-actions";
+
+        const pasteBtn = document.createElement("button");
+        pasteBtn.type = "button";
+        pasteBtn.className = "btn btn-primary btn-sm";
+        pasteBtn.textContent = "Paste " + spec.filename;
+
+        const clearBtn = document.createElement("button");
+        clearBtn.type = "button";
+        clearBtn.className = "btn btn-secondary btn-sm";
+        clearBtn.textContent = "Clear";
+
+        actions.appendChild(pasteBtn);
+        actions.appendChild(clearBtn);
+
+        const textarea = document.createElement("textarea");
+        textarea.className = "part-input";
+        textarea.id = "partInput_" + spec.index;
+        textarea.placeholder = "Tap here and Paste contents of APK_TRANSFER/" + spec.filename + " (" + spec.base64Bytes.toLocaleString() + " chars)";
+        textarea.spellcheck = false;
+        textarea.autocomplete = "off";
+        textarea.setAttribute("autocorrect", "off");
+        textarea.setAttribute("autocapitalize", "off");
+
+        const msg = document.createElement("div");
+        msg.className = "part-msg";
+        msg.textContent = "Expects " + spec.filename + " (" + spec.base64Bytes.toLocaleString() + " Base64 chars)";
+
+        card.appendChild(head);
+        card.appendChild(actions);
+        card.appendChild(textarea);
+        card.appendChild(msg);
+        partsContainer.appendChild(card);
+
+        partUi.push({ card, badge, pasteBtn, clearBtn, textarea, msg });
+
+        let debounceTimer = null;
+        textarea.addEventListener("paste", (ev) => {
+          const cd = ev.clipboardData || window.clipboardData;
+          const pasted = cd ? (cd.getData("text/plain") || cd.getData("text")) : "";
+          if (pasted && pasted.length > 0) {
+            ev.preventDefault();
+            clearTimeout(debounceTimer);
+            textarea.value = "";
+            ingestPartText(spec, pasted).catch((err) => {
+              setPartError(spec, err && err.message ? err.message : String(err));
+            });
+          }
+        });
+
+        textarea.addEventListener("input", () => {
+          clearTimeout(debounceTimer);
+          debounceTimer = setTimeout(() => {
+            ingestPartText(spec, textarea.value).catch((err) => {
+              setPartError(spec, err && err.message ? err.message : String(err));
+            });
+          }, 80);
+        });
+
+        pasteBtn.addEventListener("click", async () => {
+          try {
+            if (!navigator.clipboard || typeof navigator.clipboard.readText !== "function") {
+              uiFocusFallback(spec, "Clipboard button unavailable in file:// mode. Tap inside the text box below and choose Paste manually.");
+              return;
+            }
+            const clipText = await navigator.clipboard.readText();
+            if (!clipText || !clipText.trim()) {
+              setPartError(spec, "Clipboard is empty. Copy " + spec.filename + " first, then tap Paste.");
+              return;
+            }
+            await ingestPartText(spec, clipText);
+          } catch (err) {
+            uiFocusFallback(spec, "Clipboard permission denied. Tap inside the text box below and Paste manually.");
+          }
+        });
+
+        clearBtn.addEventListener("click", () => clearPart(spec));
+      }
+
+      verifyBuildBtn.addEventListener("click", () => {
+        verifyFullApkAndUnlock().catch((err) => {
+          setStatus("Verification error: " + (err && err.message ? err.message : String(err)), "err");
+        });
+      });
+
+      clearAllBtn.addEventListener("click", () => {
+        for (const spec of PART_SPECS) clearPart(spec);
+        apkBuffer = null;
+        progressBar.value = 0;
+        setStatus("All 18 parts cleared and memory buffer released.", "");
+      });
+
+      // Keep optional file-picker fallback intact
+      partsPicker.addEventListener("change", async (ev) => {
+        try {
+          const files = Array.from(ev.target.files || []);
+          const byNum = new Map();
+          for (const f of files) {
+            const m = f.name.match(/^part_(\d{3})\.txt$/i);
+            if (m) byNum.set(parseInt(m[1], 10), f);
+          }
+          const missing = [];
+          for (const spec of PART_SPECS) {
+            if (!byNum.has(spec.index)) missing.push(spec.filename);
+          }
+          if (missing.length > 0) {
+            setStatus("Missing " + missing.length + " file(s): " + missing.join(", "), "warn");
+            return;
+          }
+          for (const spec of PART_SPECS) {
+            const txt = await byNum.get(spec.index).text();
+            await ingestPartText(spec, txt);
+            if (!verifiedFlags[spec.index - 1]) return;
+          }
+        } catch (err) {
+          setStatus("File load failed: " + (err && err.message ? err.message : String(err)), "err");
+        }
+      });
+
+      updateGlobalProgress();
+    })();
+  </script>
+</body>
+</html>
