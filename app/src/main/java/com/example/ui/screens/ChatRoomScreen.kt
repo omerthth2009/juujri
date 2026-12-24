@@ -441,11 +441,44 @@ fun ChatRoomScreen(
     val latestDisplayedMessages by rememberUpdatedState(displayedMessages)
     val latestHasOlder by rememberUpdatedState(hasOlderMessages)
     val latestShowInChatSearch by rememberUpdatedState(showInChatSearch)
+    val unreadBannerCountAfterFirst = remember(
+        displayedMessages,
+        firstUnreadId,
+        showInChatSearch,
+        viewModel.currentUserId,
+    ) {
+        if (showInChatSearch || firstUnreadId == null) {
+            0
+        } else {
+            val startIdx = displayedMessages.indexOfFirst { it.id == firstUnreadId }
+            if (startIdx < 0) {
+                0
+            } else {
+                var count = 0
+                for (i in startIdx until displayedMessages.size) {
+                    val msg = displayedMessages[i]
+                    if (msg.senderId != viewModel.currentUserId && viewModel.currentUserId !in msg.readBy) {
+                        count++
+                    }
+                }
+                count
+            }
+        }
+    }
+    val messageDisplayMetadata = remember(displayedMessages, firstUnreadId, unreadBannerCountAfterFirst) {
+        buildChatMessageDisplayMetadata(
+            messages = displayedMessages,
+            firstUnreadId = firstUnreadId,
+            unreadBannerCountAfterFirst = unreadBannerCountAfterFirst,
+        )
+    }
+    val latestMessageMetadata by rememberUpdatedState(messageDisplayMetadata)
 
     val showScrollToBottom by remember {
         derivedStateOf {
             val total = latestDisplayedMessages.size
-            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val offset = if (latestHasOlder && !latestShowInChatSearch) 1 else 0
+            val lastVisible = (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) - offset
             total > 4 && lastVisible < (total - 2)
         }
     }
@@ -458,8 +491,17 @@ fun ChatRoomScreen(
     val floatingDateLabel by remember {
         derivedStateOf {
             val offset = if (latestHasOlder && !latestShowInChatSearch) 1 else 0
-            val firstMsgIdx = (listState.firstVisibleItemIndex - offset).coerceAtLeast(0)
-            latestDisplayedMessages.getOrNull(firstMsgIdx)?.let { formatDateSeparator(it.createdAt) } ?: ""
+            val metaList = latestMessageMetadata
+            if (metaList.isEmpty()) return@derivedStateOf ""
+            val visibleMessageIndices = listState.layoutInfo.visibleItemsInfo
+                .map { it.index - offset }
+                .filter { it in metaList.indices }
+            if (visibleMessageIndices.isEmpty()) return@derivedStateOf ""
+            val firstMeta = metaList[visibleMessageIndices.first()]
+            val inlineHeaderAlreadyVisible = visibleMessageIndices.any { idx ->
+                metaList[idx].showDateHeader && metaList[idx].dateLabel == firstMeta.dateLabel
+            }
+            if (inlineHeaderAlreadyVisible) "" else firstMeta.dateLabel
         }
     }
 
@@ -1173,30 +1215,6 @@ fun ChatRoomScreen(
                                     )
                                 }
                             } else {
-                                val unreadBannerCountAfterFirst = remember(
-                                    displayedMessages,
-                                    firstUnreadId,
-                                    showInChatSearch,
-                                    viewModel.currentUserId,
-                                ) {
-                                    if (showInChatSearch || firstUnreadId == null) {
-                                        0
-                                    } else {
-                                        val startIdx = displayedMessages.indexOfFirst { it.id == firstUnreadId }
-                                        if (startIdx < 0) {
-                                            0
-                                        } else {
-                                            var count = 0
-                                            for (i in startIdx until displayedMessages.size) {
-                                                val msg = displayedMessages[i]
-                                                if (msg.senderId != viewModel.currentUserId && viewModel.currentUserId !in msg.readBy) {
-                                                    count++
-                                                }
-                                            }
-                                            count
-                                        }
-                                    }
-                                }
                                 val activePlayingId by remember(voiceManager) {
                                     voiceManager.playbackState
                                         .map { it.playingMessageId }
@@ -1271,16 +1289,18 @@ fun ChatRoomScreen(
                                         key = { _, msg -> msg.id },
                                         contentType = { _, msg -> msg.resolvedType() },
                                     ) { index, message ->
-                                        val prev = displayedMessages.getOrNull(index - 1)
-                                        val next = displayedMessages.getOrNull(index + 1)
-                                        val showDateHeader = prev == null || !isSameDay(prev, message)
-                                        val hasUnreadDivider = firstUnreadId == message.id && unreadBannerCountAfterFirst > 0
-                                        val nextStartsNewDay = next == null || !isSameDay(message, next)
-                                        val nextHasUnreadDivider = next != null && firstUnreadId == next.id && unreadBannerCountAfterFirst > 0
-                                        val isFirstInCluster = prev == null || showDateHeader || hasUnreadDivider ||
-                                            prev.senderId != message.senderId || prev.resolvedType() == MessageType.SYSTEM
-                                        val isLastInCluster = next == null || nextStartsNewDay || nextHasUnreadDivider ||
-                                            next.senderId != message.senderId || next.resolvedType() == MessageType.SYSTEM
+                                        val meta = messageDisplayMetadata.getOrNull(index)
+                                            ?: ChatMessageDisplayMeta(
+                                                showDateHeader = index == 0,
+                                                dateLabel = formatDateSeparator(message.createdAt),
+                                                hasUnreadDivider = firstUnreadId == message.id && unreadBannerCountAfterFirst > 0,
+                                                isFirstInCluster = true,
+                                                isLastInCluster = true,
+                                            )
+                                        val showDateHeader = meta.showDateHeader
+                                        val hasUnreadDivider = meta.hasUnreadDivider
+                                        val isFirstInCluster = meta.isFirstInCluster
+                                        val isLastInCluster = meta.isLastInCluster
                                         val reducedMotion = com.example.ui.theme.LocalWesalReducedMotion.current
                                         Column(
                                             modifier = Modifier.animateItem(
@@ -1290,7 +1310,7 @@ fun ChatRoomScreen(
                                             ),
                                         ) {
                                             if (showDateHeader) {
-                                                GlassDateSeparator(label = formatDateSeparator(message.createdAt))
+                                                GlassDateSeparator(label = meta.dateLabel)
                                             }
                                             if (hasUnreadDivider) {
                                                 UnreadMessagesDivider(count = unreadBannerCountAfterFirst)
@@ -1603,11 +1623,6 @@ fun ChatRoomScreen(
                     }
                 }
 
-                ChatRoomOutboxSlot(
-                    viewModel = viewModel,
-                    isOnline = isOnline,
-                )
-
                 ChatRoomComposerArea(
                     viewModel = viewModel,
                     voiceManager = voiceManager,
@@ -1776,30 +1791,52 @@ private fun ChatRoomMediaPrepBannerSlot(
     }
 }
 
-@Composable
-private fun ChatRoomOutboxSlot(
-    viewModel: ChatRoomViewModel,
-    isOnline: Boolean,
-) {
-    val chatOutboxMessages by viewModel.chatOutboxMessages.collectAsStateWithLifecycle()
-    val uploadProgressMap by viewModel.uploadProgressMap.collectAsStateWithLifecycle()
+internal data class ChatMessageDisplayMeta(
+    val showDateHeader: Boolean,
+    val dateLabel: String,
+    val hasUnreadDivider: Boolean,
+    val isFirstInCluster: Boolean,
+    val isLastInCluster: Boolean,
+)
 
-    AnimatedVisibility(visible = chatOutboxMessages.isNotEmpty()) {
-        OutboxQueueStrip(
-            items = chatOutboxMessages,
-            progressMap = uploadProgressMap,
-            isOnline = isOnline,
-            onRetry = { item -> viewModel.retryOutboxMessage(item) },
-            onCancel = { outboxId -> viewModel.cancelOutboxMessage(outboxId) },
+internal fun buildChatMessageDisplayMetadata(
+    messages: List<Message>,
+    firstUnreadId: String?,
+    unreadBannerCountAfterFirst: Int,
+    nowMillis: Long = System.currentTimeMillis(),
+): List<ChatMessageDisplayMeta> {
+    if (messages.isEmpty()) return emptyList()
+    val result = ArrayList<ChatMessageDisplayMeta>(messages.size)
+    for (index in messages.indices) {
+        val message = messages[index]
+        val prev = messages.getOrNull(index - 1)
+        val next = messages.getOrNull(index + 1)
+        val showDateHeader = prev == null || !isSameDay(prev, message, nowMillis)
+        val hasUnreadDivider = firstUnreadId == message.id && unreadBannerCountAfterFirst > 0
+        val nextStartsNewDay = next == null || !isSameDay(message, next, nowMillis)
+        val nextHasUnreadDivider = next != null && firstUnreadId == next.id && unreadBannerCountAfterFirst > 0
+        val isFirstInCluster = prev == null || showDateHeader || hasUnreadDivider ||
+            prev.senderId != message.senderId || prev.resolvedType() == MessageType.SYSTEM
+        val isLastInCluster = next == null || nextStartsNewDay || nextHasUnreadDivider ||
+            next.senderId != message.senderId || next.resolvedType() == MessageType.SYSTEM
+        result.add(
+            ChatMessageDisplayMeta(
+                showDateHeader = showDateHeader,
+                dateLabel = formatDateSeparator(message.createdAt),
+                hasUnreadDivider = hasUnreadDivider,
+                isFirstInCluster = isFirstInCluster,
+                isLastInCluster = isLastInCluster,
+            )
         )
     }
+    return result
 }
 
 private val chatRoomDayCalendarThreadLocal = ThreadLocal.withInitial { Calendar.getInstance() }
 
-private fun isSameDay(a: Message, b: Message): Boolean {
-    val da = a.createdAt?.toDate() ?: return true
-    val db = b.createdAt?.toDate() ?: return true
+internal fun isSameDay(a: Message, b: Message, nowMillis: Long = System.currentTimeMillis()): Boolean {
+    val da = a.createdAt?.toDate() ?: java.util.Date(nowMillis)
+    val db = b.createdAt?.toDate() ?: java.util.Date(nowMillis)
     val cal = chatRoomDayCalendarThreadLocal.get() ?: Calendar.getInstance()
     cal.time = da
     val yearA = cal.get(Calendar.YEAR)

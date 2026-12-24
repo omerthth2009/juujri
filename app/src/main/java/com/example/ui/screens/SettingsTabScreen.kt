@@ -556,84 +556,135 @@ fun SettingsTabScreen(
             }
         }
 
-        WesalSectionHeader(title = "الهوية والمحتوى السريع")
+        WesalSectionHeader(title = stringResource(id = R.string.settings_section_identity))
 
         WesalPanel(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(vertical = 2.dp)) {
                 SettingsListRow(
                     icon = Icons.Rounded.AccountCircle,
-                    title = "الملف الشخصي",
-                    subtitle = "عرض وتحديث الصورة الشخصية والاسم والحالة",
+                    title = stringResource(id = R.string.settings_profile_title),
+                    subtitle = stringResource(id = R.string.settings_profile_subtitle),
                     onClick = onOpenUserProfile,
                     modifier = Modifier.testTag("open_user_profile_screen_card"),
                 )
                 WesalListDivider(startIndent = 52.dp, endIndent = 16.dp)
                 SettingsListRow(
                     icon = Icons.Rounded.AutoAwesome,
-                    title = "تخصيص المظهر والشارة والإطار",
-                    subtitle = "شارة الاسم، إطار الصورة، غلاف الملف، والروابط",
+                    title = stringResource(id = R.string.settings_appearance_title),
+                    subtitle = stringResource(id = R.string.settings_appearance_subtitle),
                     onClick = { showAdvancedProfileDialog = true },
                 )
                 WesalListDivider(startIndent = 52.dp, endIndent = 16.dp)
                 SettingsListRow(
                     icon = Icons.Rounded.Bookmark,
-                    title = "الرسائل المحفوظة",
-                    subtitle = "ملاحظاتك وصورك وملفاتك الشخصية",
+                    title = stringResource(id = R.string.settings_saved_messages_title),
+                    subtitle = stringResource(id = R.string.settings_saved_messages_subtitle),
                     onClick = { viewModel.openSavedMessages(onOpenChat) },
                 )
                 WesalListDivider(startIndent = 52.dp, endIndent = 16.dp)
                 SettingsListRow(
                     icon = Icons.Rounded.Star,
-                    title = "الرسائل المميزة بنجمة",
-                    subtitle = "وصول سريع إلى رسائلك المفضلة عبر جميع المحادثات",
+                    title = stringResource(id = R.string.settings_bookmarks_title),
+                    subtitle = stringResource(id = R.string.settings_bookmarks_subtitle),
                     onClick = onOpenBookmarks,
                 )
                 WesalListDivider(startIndent = 52.dp, endIndent = 16.dp)
                 SettingsListRow(
                     icon = Icons.Rounded.Notifications,
-                    title = "مركز الإشعارات",
-                    subtitle = "تنبيهات الرسائل والقصص الجديدة",
+                    title = stringResource(id = R.string.settings_notifications_title),
+                    subtitle = stringResource(id = R.string.settings_notifications_subtitle),
                     onClick = onOpenNotifications,
                 )
                 WesalListDivider(startIndent = 52.dp, endIndent = 16.dp)
                 SettingsListRow(
                     icon = Icons.Rounded.QrCode2,
-                    title = "بطاقة QR السريعة",
-                    subtitle = "مشاركة رمزك الشخصي أو إضافة الأصدقاء بالكاميرا",
+                    title = stringResource(id = R.string.settings_qr_card_title),
+                    subtitle = stringResource(id = R.string.settings_qr_card_subtitle),
                     onClick = onOpenQrIdentity,
                 )
                 WesalListDivider(startIndent = 52.dp, endIndent = 16.dp)
                 SettingsListRow(
                     icon = Icons.Rounded.QrCodeScanner,
-                    title = "مسح رمز QR لمستخدم",
-                    subtitle = "افتح الكاميرا أو اختر صورة رمز للتواصل المباشر",
+                    title = stringResource(id = R.string.settings_qr_scan_title),
+                    subtitle = stringResource(id = R.string.settings_qr_scan_subtitle),
                     onClick = onOpenQrScanner,
                 )
             }
         }
 
-        WesalSectionHeader(title = "الحساب والأمان والبيانات")
+        WesalSectionHeader(title = stringResource(id = R.string.settings_section_language))
+
+        WesalPanel(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = stringResource(id = R.string.language_card_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = tokens.inkPrimary,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    val languages = listOf(
+                        com.example.data.preferences.AppLanguage.ENGLISH,
+                        com.example.data.preferences.AppLanguage.ARABIC,
+                    )
+                    languages.forEach { lang ->
+                        WesalFilterPill(
+                            label = if (lang == com.example.data.preferences.AppLanguage.ENGLISH) {
+                                stringResource(id = R.string.language_english_label)
+                            } else {
+                                stringResource(id = R.string.language_arabic_label)
+                            },
+                            selected = appLanguage == lang,
+                            onClick = {
+                                if (appLanguage != lang) {
+                                    com.example.core.i18n.AppLocaleHelper.persistLanguageSync(context, lang)
+                                    viewModel.setAppLanguage(lang)
+                                    val localizedMsg = com.example.core.i18n.AppLocaleHelper
+                                        .localizedContext(context, lang)
+                                        .getString(R.string.language_applied_toast)
+                                    onShowMessage(localizedMsg)
+                                    if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) {
+                                        (context as? android.app.Activity)?.recreate()
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_inline_lang_${lang.tag}"),
+                        )
+                    }
+                }
+            }
+        }
+
+        WesalSectionHeader(title = stringResource(id = R.string.settings_section_account))
 
         WesalPanel(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(vertical = 2.dp)) {
                 SettingsListRow(
                     icon = Icons.Rounded.CloudUpload,
-                    title = "الحساب والنسخ الاحتياطي",
-                    subtitle = "مزامنة Google والنسخ الاحتياطي السحابي",
+                    title = stringResource(id = R.string.settings_account_backup_title),
+                    subtitle = stringResource(id = R.string.settings_account_backup_subtitle),
                     onClick = onOpenAccountBackup,
                 )
                 WesalListDivider(startIndent = 52.dp, endIndent = 16.dp)
                 SettingsListRow(
                     icon = Icons.Rounded.Security,
-                    title = "الخصوصية والأمان والجلسات",
-                    subtitle = "آخر ظهور، مؤشرات القراءة، الحظر، والأجهزة المتصلة",
+                    title = stringResource(id = R.string.settings_privacy_security_title),
+                    subtitle = stringResource(id = R.string.settings_privacy_security_subtitle),
                     onClick = onOpenPrivacySecurity,
                 )
                 WesalListDivider(startIndent = 52.dp, endIndent = 16.dp)
                 SettingsListRow(
                     icon = Icons.Rounded.Storage,
-                    title = "التخزين والبيانات",
-                    subtitle = "إدارة ذاكرة التخزين المؤقت وضغط الوسائط",
+                    title = stringResource(id = R.string.settings_storage_data_title),
+                    subtitle = stringResource(id = R.string.settings_storage_data_subtitle),
                     onClick = onOpenStorageData,
                 )
                 WesalListDivider(startIndent = 52.dp, endIndent = 16.dp)
@@ -641,9 +692,9 @@ fun SettingsTabScreen(
                     icon = Icons.Rounded.Info,
                     title = stringResource(id = R.string.language_and_about_title),
                     subtitle = if (appLanguage == com.example.data.preferences.AppLanguage.ARABIC) {
-                        "وصال 2.0 • العربية (RTL)"
+                        stringResource(id = R.string.settings_language_about_ar)
                     } else {
-                        "Wesal 2.0 • English (LTR)"
+                        stringResource(id = R.string.settings_language_about_en)
                     },
                     modifier = Modifier.testTag("settings_language_about_row"),
                     onClick = onOpenAboutLanguage,

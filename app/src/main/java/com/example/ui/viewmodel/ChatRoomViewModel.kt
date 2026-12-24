@@ -363,63 +363,15 @@ class ChatRoomViewModel(
                 val senderDisplay = currentUserProfile.value?.displayName?.takeIf { it.isNotBlank() } ?: "مستخدم وصال"
                 val activeParticipants = activeChat?.participantIds ?: emptyList()
 
-                val committedKeys = HashSet<String>()
-                val serverCommittedKeys = HashSet<String>()
-                older.forEach { msg ->
-                    if (msg.id.isNotBlank()) {
-                        committedKeys.add(msg.id)
-                        serverCommittedKeys.add(msg.id)
-                    }
-                    msg.messageId?.takeIf { it.isNotBlank() }?.let {
-                        committedKeys.add(it)
-                        serverCommittedKeys.add(it)
-                    }
-                }
-                live.forEach { msg ->
-                    if (msg.id.isNotBlank()) {
-                        committedKeys.add(msg.id)
-                        if (!msg.pendingSync) serverCommittedKeys.add(msg.id)
-                    }
-                    msg.messageId?.takeIf { it.isNotBlank() }?.let {
-                        committedKeys.add(it)
-                        if (!msg.pendingSync) serverCommittedKeys.add(it)
-                    }
-                }
-
-                val merged = LinkedHashMap<String, Message>()
-                restored.forEach { r ->
-                    val key = r.effectiveMessageId()
-                    if (key.isNotBlank() && !r.deleted && key !in committedKeys && r.id !in committedKeys) {
-                        merged[key] = r
-                    }
-                }
-                older.forEach { if (it.id.isNotBlank()) merged[it.effectiveMessageId()] = it }
-                live.forEach { if (it.id.isNotBlank()) merged[it.effectiveMessageId()] = it }
-
-                outbox.forEach { ob ->
-                    if (ob.id.isNotBlank() && ob.id !in serverCommittedKeys) {
-                        merged[ob.id] = ob.toPendingChatMessage(
-                            senderId = currentUserId,
-                            senderName = senderDisplay,
-                            participantIds = activeParticipants,
-                        )
-                    }
-                }
-
-                optimistic.forEach { opt ->
-                    val key = opt.effectiveMessageId()
-                    if (key.isNotBlank() && key !in serverCommittedKeys && opt.id !in serverCommittedKeys) {
-                        val existing = merged[key]
-                        val optFailed = !opt.sendFailedError.isNullOrBlank() || opt.deliveryStatus == "FAILED"
-                        if (existing == null || optFailed) {
-                            merged[key] = opt
-                        }
-                    }
-                }
-
-                val sorted = merged.values.sortedWith(
-                    compareBy<Message> { it.createdAt?.toDate()?.time ?: Long.MAX_VALUE }
-                        .thenBy { it.id }
+                val sorted = mergeChatMessagesForDisplay(
+                    older = older,
+                    live = live,
+                    restored = restored,
+                    optimistic = optimistic,
+                    outbox = outbox,
+                    currentUserId = currentUserId,
+                    senderDisplay = senderDisplay,
+                    activeParticipants = activeParticipants,
                 )
                 UiState.Success(sorted) as UiState<List<Message>>
             }
@@ -1500,4 +1452,91 @@ class ChatRoomViewModel(
         }
         return "${message.senderName}: $content".take(150)
     }
+}
+
+internal fun mergeChatMessagesForDisplay(
+    older: List<Message>,
+    live: List<Message>,
+    restored: List<Message>,
+    optimistic: List<Message>,
+    outbox: List<com.example.data.model.OutboxMessage>,
+    currentUserId: String,
+    senderDisplay: String,
+    activeParticipants: List<String>,
+): List<Message> {
+    val committedKeys = HashSet<String>()
+    val serverCommittedKeys = HashSet<String>()
+    older.forEach { msg ->
+        if (msg.id.isNotBlank()) {
+            committedKeys.add(msg.id)
+            serverCommittedKeys.add(msg.id)
+        }
+        msg.messageId?.takeIf { it.isNotBlank() }?.let {
+            committedKeys.add(it)
+            serverCommittedKeys.add(it)
+        }
+    }
+    live.forEach { msg ->
+        if (msg.id.isNotBlank()) {
+            committedKeys.add(msg.id)
+            if (!msg.pendingSync) serverCommittedKeys.add(msg.id)
+        }
+        msg.messageId?.takeIf { it.isNotBlank() }?.let {
+            committedKeys.add(it)
+            if (!msg.pendingSync) serverCommittedKeys.add(it)
+        }
+    }
+
+    val merged = LinkedHashMap<String, Message>()
+    restored.forEach { r ->
+        val key = r.effectiveMessageId()
+        if (key.isNotBlank() && !r.deleted && key !in committedKeys && r.id !in committedKeys) {
+            merged[key] = r
+        }
+    }
+    older.forEach { if (it.id.isNotBlank()) merged[it.effectiveMessageId()] = it }
+    live.forEach { if (it.id.isNotBlank()) merged[it.effectiveMessageId()] = it }
+
+    outbox.forEach { ob ->
+        if (ob.id.isNotBlank() && ob.id !in serverCommittedKeys) {
+            val existing = merged[ob.id]
+            val existingIsFailed = existing != null && (
+                !existing.sendFailedError.isNullOrBlank() || existing.deliveryStatus == "FAILED"
+                )
+            val obIsFailed = ob.status.equals("FAILED", ignoreCase = true) ||
+                !ob.lastError.isNullOrBlank()
+            if (existing == null || (!existingIsFailed && (existing.pendingSync || obIsFailed))) {
+                merged[ob.id] = ob.toPendingChatMessage(
+                    senderId = currentUserId,
+                    senderName = senderDisplay,
+                    participantIds = activeParticipants,
+                )
+            }
+        }
+    }
+
+    optimistic.forEach { opt ->
+        val key = opt.effectiveMessageId()
+        if (key.isNotBlank() && key !in serverCommittedKeys && opt.id !in serverCommittedKeys) {
+            val existing = merged[key]
+            val optFailed = !opt.sendFailedError.isNullOrBlank() || opt.deliveryStatus == "FAILED"
+            if (existing == null || optFailed) {
+                merged[key] = opt
+            }
+        }
+    }
+
+    return merged.values.sortedWith(
+        compareBy<Message> { msg ->
+            val isUnsent = msg.pendingSync ||
+                msg.deliveryStatus == "SENDING" ||
+                msg.deliveryStatus == "PENDING" ||
+                msg.deliveryStatus == "QUEUED" ||
+                msg.deliveryStatus == "FAILED" ||
+                !msg.sendFailedError.isNullOrBlank()
+            if (isUnsent) 1 else 0
+        }
+            .thenBy { it.createdAt?.toDate()?.time ?: Long.MAX_VALUE }
+            .thenBy { it.id }
+    )
 }

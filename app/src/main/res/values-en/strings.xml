@@ -55,4 +55,103 @@
     <string name="biometric_unlock">Unlock</string>
     <string name="session_init_error_title">Could not start app session</string>
     <string name="retry_action">Retry</string>
+    <string name="cancel_action">Cancel</string>
+    <string name="delete_action">Delete</string>
+
+    <!-- Settings -->
+    <string name="settings_section_identity">Identity &amp; Quick Content</string>
+    <string name="settings_section_account">Account, Security &amp; Data</string>
+    <string name="settings_section_language">Language</string>
+    <string name="settings_profile_title">Profile</string>
+    <string name="settings_profile_subtitle">View and update your photo, name, and bio</string>
+    <string name="settings_appearance_title">Appearance, Badge &amp; Frame</string>
+    <string name="settings_appearance_subtitle">Name badge, avatar frame, profile cover, and links</string>
+    <string name="settings_saved_messages_title">Saved Messages</string>
+    <string name="settings_saved_messages_subtitle">Your personal notes, photos, and files</string>
+    <string name="settings_bookmarks_title">Starred Messages</string>
+    <string name="settings_bookmarks_subtitle">Quick access to starred messages across all chats</string>
+    <string name="settings_notifications_title">Notifications Center</string>
+    <string name="settings_notifications_subtitle">Message and story alerts</string>
+    <string name="settings_qr_card_title">Quick QR Card</string>
+    <string name="settings_qr_card_subtitle">Share your code or add friends via camera</string>
+    <string name="settings_qr_scan_title">Scan User QR Code</string>
+    <string name="settings_qr_scan_subtitle">Open camera or choose a QR image to connect</string>
+    <string name="settings_account_backup_title">Account &amp; Backup</string>
+    <string name="settings_account_backup_subtitle">Google sync and cloud backup</string>
+    <string name="settings_privacy_security_title">Privacy, Security &amp; Sessions</string>
+    <string name="settings_privacy_security_subtitle">Last seen, read receipts, blocking, and linked devices</string>
+    <string name="settings_storage_data_title">Storage &amp; Data</string>
+    <string name="settings_storage_data_subtitle">Manage cache and media compression</string>
+    <string name="settings_language_about_ar">Wesal 2.0 • العربية (RTL)</string>
+    <string name="settings_language_about_en">Wesal 2.0 • English (LTR)</string>
+
+    <!-- Status & Updates -->
+    <string name="status_create_text">Create text status</string>
+    <string name="status_privacy">Status privacy</string>
+    <string name="status_viewed">Viewed updates</string>
+    <string name="status_muted">Muted updates</string>
+    <string name="status_archive">Status archive</string>
+    <string name="status_load_failed">Could not load updates</string>
+    <string name="status_archive_load_failed">Could not load status archive</string>
+    <string name="status_upload_cancelled">Status publishing cancelled</string>
+    <string name="status_media_retry">Could not load media. Tap to retry.</string>
+    <string name="status_permission_notice">Some updates could not be loaded due to permission restrictions.</string>
+    <string name="status_photo_desc">Story photo</string>
+
+    <!-- Notifications & Channels -->
+    <string name="notif_channel_messages_name">Messages &amp; Updates</string>
+    <string name="notif_channel_messages_desc">Incoming message and group reply alerts</string>
+    <string name="notif_channel_calls_name">Incoming Calls</string>
+    <string name="notif_channel_calls_desc">Voice and video call alerts</string>
+    <string name="notif_channel_voice_name">Voice Note Playback</string>
+    <string name="notif_channel_voice_desc">Background voice note playback controls</string>
+    <string name="notif_default_user">Wesal user</string>
+    <string name="notif_new_message">New message</string>
+    <string name="notif_new_group_message">New group message</string>
+    <string name="notif_new_message_body">New message on Wesal</string>
+    <string name="notif_attachment_audio">Voice message</string>
+    <string name="notif_attachment_image">Photo</string>
+    <string name="notif_attachment_video">Video</string>
+    <string name="notif_attachment_file">File: %1$s</string>
+    <string name="notif_attachment_file_generic">File</string>
+    <string name="notif_attachment_poll">Poll: %1$s</string>
+    <string name="notif_attachment_poll_generic">Poll</string>
+    <string name="notif_attachment_location">Location: %1$s</string>
+    <string name="notif_attachment_location_generic">Shared location</string>
+    <string name="notif_attachment_generic">New attachment</string>
+    <string name="notif_incoming_voice_call">Incoming voice call on Wesal</string>
+    <string name="notif_incoming_video_call">Incoming video call on Wesal</string>
+    <string name="notif_missed_voice_call">Missed voice call</string>
+    <string name="notif_missed_video_call">Missed video call</string>
+    <string name="notif_missed_call_public">Missed call</string>
+    <string name="notif_contact_request">Sent you a contact request</string>
+    <string name="notif_voice_playing">Playing</string>
+    <string name="notif_voice_paused">Paused</string>
+    <string name="notif_voice_speed">%1$s • Speed %2$s</string>
+    <string name="notif_voice_title_default">Voice message</string>
+    <string name="notif_action_pause">Pause</string>
+    <string name="notif_action_resume">Resume</string>
+    <string name="notif_action_close">Close</string>
+
+    <!-- Network & Errors -->
+    <string name="err_network_offline">No internet connection. Please check your network and try again.</string>
+    <string name="err_network_dns">Could not resolve server address (DNS). Check your connection and try again.</string>
+    <string name="err_network_timeout">The request timed out. Please try again.</string>
+    <string name="err_network_auth">Authentication or permission denied. Please sign in again.</string>
+    <string name="err_network_rate_limit">Too many requests. Please wait a moment and try again.</string>
+    <string name="err_network_server">Server is temporarily unavailable. Please try again shortly.</string>
+    <string name="err_network_ssl">Secure TLS connection could not be verified.</string>
+    <string name="err_network_client">The request could not be completed. Please check your input.</string>
+    <string name="err_network_unknown">An unexpected network error occurred.</string>
+    <string name="err_permission_denied">Permission denied while accessing this content.</string>
+
+    <!-- Date & Presence -->
+    <string name="date_today">Today</string>
+    <string name="date_yesterday">Yesterday</string>
+    <string name="presence_online_now">Online now</string>
+    <string name="presence_active_wesal">Active on Wesal</string>
+    <string name="presence_last_seen_moments">Last seen moments ago</string>
+    <string name="presence_last_seen_minutes">Last seen %1$d min ago</string>
+    <string name="presence_last_seen_time">Last seen at %1$s</string>
+    <string name="presence_last_seen_date">Last seen %1$s</string>
 </resources>

@@ -100,7 +100,7 @@ fun GlassDateSeparator(label: String, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp),
+            .padding(vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Surface(
@@ -113,7 +113,7 @@ fun GlassDateSeparator(label: String, modifier: Modifier = Modifier) {
                 style = MaterialTheme.typography.labelSmall,
                 color = tokens.inkSecondary,
                 fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
             )
         }
     }
@@ -384,8 +384,8 @@ fun GlassMessageBubble(
             .padding(
                 start = 4.dp,
                 end = 4.dp,
-                top = if (isFirstInCluster) 3.dp else 1.dp,
-                bottom = if (isLastInCluster) 3.dp else 1.dp,
+                top = if (isFirstInCluster) 2.5.dp else 1.dp,
+                bottom = if (isLastInCluster) 2.5.dp else 1.dp,
             ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -427,9 +427,9 @@ fun GlassMessageBubble(
                 ),
             contentAlignment = alignment,
         ) {
-            val bubbleMaxWidth = (maxWidth * if (maxWidth >= 520.dp) 0.62f else 0.78f)
-                .coerceIn(220.dp, 384.dp)
-            val audioMinWidth = minOf(208.dp, bubbleMaxWidth)
+            val bubbleMaxWidth = (maxWidth * if (maxWidth >= 520.dp) 0.58f else 0.74f)
+                .coerceIn(180.dp, 340.dp)
+            val audioMinWidth = minOf(200.dp, bubbleMaxWidth)
             val audioMaxWidth = minOf(266.dp, bubbleMaxWidth)
             if (abs(animatedOffset) > 10f) {
                 val replyProgress = (abs(animatedOffset) / 60f).coerceIn(0f, 1f)
@@ -526,12 +526,12 @@ fun GlassMessageBubble(
                             horizontal = when {
                                 isMediaFrame -> 4.dp
                                 isAudioFrame -> 6.dp
-                                else -> 12.dp
+                                else -> 10.dp
                             },
                             vertical = when {
                                 isMediaFrame -> 4.dp
                                 isAudioFrame -> 4.dp
-                                else -> 8.dp
+                                else -> 6.dp
                             },
                         ),
                     ) {
@@ -679,7 +679,7 @@ fun GlassMessageBubble(
                                 )
                                 else -> Text(
                                     text = message.text,
-                                    style = MaterialTheme.typography.bodyLarge,
+                                    style = MaterialTheme.typography.bodyMedium,
                                     color = textColor,
                                 )
                             }
@@ -701,8 +701,14 @@ fun GlassMessageBubble(
                             )
                         }
 
-                        if (isMine && !message.deleted && (uploadProgress != null || !message.sendFailedError.isNullOrBlank() || message.deliveryStatus == "FAILED")) {
-                            Spacer(modifier = Modifier.height(5.dp))
+                        val showInlineSendState = isMine && !message.deleted && (
+                            uploadProgress != null ||
+                                !message.sendFailedError.isNullOrBlank() ||
+                                message.deliveryStatus == "FAILED" ||
+                                message.deliveryStatus == "QUEUED"
+                            )
+                        if (showInlineSendState) {
+                            Spacer(modifier = Modifier.height(4.dp))
                             BubbleSendFailureOrProgressBar(
                                 message = message,
                                 uploadProgress = uploadProgress,
@@ -1070,7 +1076,7 @@ private fun BubbleMetadataFooterRow(
             val deliveredToOther = message.deliveredTo.any { it != currentUserId }
             val deliveryStage = when {
                 !message.sendFailedError.isNullOrBlank() || message.deliveryStatus == "FAILED" -> -1
-                message.pendingSync || message.deliveryStatus == "SENDING" || message.deliveryStatus == "PENDING" -> 0
+                message.pendingSync || message.deliveryStatus == "SENDING" || message.deliveryStatus == "PENDING" || message.deliveryStatus == "QUEUED" -> 0
                 readByOther -> 2
                 deliveredToOther -> 1
                 else -> 3
@@ -1218,6 +1224,47 @@ private fun BubbleSendFailureOrProgressBar(
                         .fillMaxWidth()
                         .height(4.dp)
                         .clip(CircleShape),
+                )
+            }
+        }
+    } else if (message.deliveryStatus == "QUEUED") {
+        Row(
+            modifier = innerTextPad.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = "في انتظار الإرسال…",
+                style = MaterialTheme.typography.labelSmall,
+                color = tokens.onAccentSolid.copy(alpha = 0.9f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (onRetryUpload != null) {
+                Text(
+                    text = "إعادة",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.onAccentSolid,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(tokens.onAccentSolid.copy(alpha = 0.2f))
+                        .clickable(onClick = onRetryUpload)
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                        .testTag("bubble_retry_queued_${message.id}"),
+                )
+            }
+            if (onCancelUpload != null) {
+                Text(
+                    text = "إلغاء",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.onAccentSolid.copy(alpha = 0.9f),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable(onClick = onCancelUpload)
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                        .testTag("bubble_cancel_queued_${message.id}"),
                 )
             }
         }

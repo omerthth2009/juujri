@@ -37,7 +37,7 @@ enum class StatusBackgroundPreset(
 }
 
 enum class StoryPrivacy(val labelAr: String, val descriptionAr: String) {
-    EVERYONE("كل جهاتي", "تظهر القصة لجميع جهات اتصالك غير المحظورين حالياً (بحد أقصى 200 مستخدم)"),
+    EVERYONE("الجميع", "تظهر القصة لجميع مستخدمي وصال باستثناء المحظورين أو المستثنين"),
     CONTACTS("جهات الاتصال", "تظهر القصة للمستخدمين في قائمة جهات اتصالك فقط"),
     EXCLUDE("الكل باستثناء…", "إخفاء القصة عن أشخاص محددين"),
     CUSTOM("مخصص", "تحديد من يمكنه مشاهدة القصة فقط");
@@ -83,13 +83,9 @@ data class StatusItem(
         if (authorId == viewerUid) return true
         if (!active || archived) return false
         val privacy = resolvedPrivacy()
-        if (viewerUid in excludedViewerIds && privacy != StoryPrivacy.EVERYONE) return false
+        if (viewerUid in excludedViewerIds) return false
         return when (privacy) {
-            StoryPrivacy.EVERYONE -> if (audienceUids.isNotEmpty()) {
-                viewerUid in audienceUids
-            } else {
-                authorId in contactIds
-            }
+            StoryPrivacy.EVERYONE -> viewerUid.isNotBlank()
             StoryPrivacy.CONTACTS -> if (audienceUids.isNotEmpty()) {
                 viewerUid in audienceUids
             } else {

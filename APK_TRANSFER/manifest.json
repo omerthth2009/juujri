@@ -1,12 +1,14 @@
 {
   "originalFilename": "Wesal.apk",
+  "sourceApkPath": "app/build/outputs/apk/debug/app-debug.apk",
   "packageId": "com.wesal.messaging.wesalff549",
   "versionName": "1.0",
   "versionCode": 1,
-  "byteSize": 53789106,
-  "sha256": "b94a55f1ae4615a716bd031b20cc04d3e2f85dd51b2581890645b555d2e1791d",
+  "generatedAtUtc": "2026-12-24T19:48:08Z",
+  "byteSize": 53845170,
+  "sha256": "9baf07ffb977a0457e20c838a6fc2c8e1eb7dd3f7a09e07a644c1b83bb591cd3",
   "encoding": "standard-base64-no-whitespace",
-  "base64TotalBytes": 71718808,
+  "base64TotalBytes": 71793560,
   "partCount": 18,
   "order": [
     "part_001.txt",
@@ -48,112 +50,112 @@
       "filename": "part_003.txt",
       "base64Bytes": 4000000,
       "decodedBytes": 3000000,
-      "sha256": "11402b774e873e8e865d951efa7a1a2ff609917247f1cf2037a65334390b6a32"
+      "sha256": "737d91b627b132e8766fa5d158aeb4098d448abb775bf49bb7a9668d1dab4c8b"
     },
     {
       "index": 4,
       "filename": "part_004.txt",
       "base64Bytes": 4000000,
       "decodedBytes": 3000000,
-      "sha256": "2c30d3c01dce482e822fcefb58e566ca128d6b85f4e37f7e21527ce9ddd76251"
+      "sha256": "d0a59b24ef370a70782ad78e3b10d64f668562070a6a0768e971fc6be7fb3655"
     },
     {
       "index": 5,
       "filename": "part_005.txt",
       "base64Bytes": 4000000,
       "decodedBytes": 3000000,
-      "sha256": "24db5f9d358d517133588e263a8ee681762f2fb2f2dc1e130a3f5c823660654e"
+      "sha256": "eef0bde0c63a19ac25830bca9a0344b0de1750e7fd815d459c3134211c2d5272"
     },
     {
       "index": 6,
       "filename": "part_006.txt",
       "base64Bytes": 4000000,
       "decodedBytes": 3000000,
-      "sha256": "69c01925ac1ff049ad2b358302ac8038c435e6dd9d70beb9925b8ea00ed0ff4c"
+      "sha256": "3026bf397f82a91c3962e135ff7fbd6c6741940ae1060054f8c42e77ce9ffb38"
     },
     {
       "index": 7,
       "filename": "part_007.txt",
       "base64Bytes": 4000000,
       "decodedBytes": 3000000,
-      "sha256": "e78db8dd6fafaab2f825f5ebf13784bbcefc49781682cdcb77523d49ec21913d"
+      "sha256": "fce958512cd32105251085e7431f684c334cbdb7d1e2c12b5a52151f050796bb"
     },
     {
       "index": 8,
       "filename": "part_008.txt",
       "base64Bytes": 4000000,
       "decodedBytes": 3000000,
-      "sha256": "a3289ca6abf6dc51a7376ee2bbc2e7f0dad0c2f85c0dc376466a0c145adeb2d4"
+      "sha256": "d8dc52dbb632a47622a96754ffb4b729f4eca38472635e8e00c521fda16fb85a"
     },
     {
       "index": 9,
       "filename": "part_009.txt",
       "base64Bytes": 4000000,
       "decodedBytes": 3000000,
-      "sha256": "68d80e102cfddfa3331f7a9bce85e94638d59603dadb1e599e0168b2650fd33e"
+      "sha256": "2326b1fb17620c9dd367f212891249596c35ae17217170fad050fca14839b37a"
     },
     {
       "index": 10,
       "filename": "part_010.txt",
       "base64Bytes": 4000000,
       "decodedBytes": 3000000,
-      "sha256": "0a432810ecfa933a7582366526bb883988152a6b7f5848723e95f9b6dab8fa1d"
+      "sha256": "8e2db9b6fcc217ccee8bf200bf0ee3efe0c36b47977dc13f74a7a49939a4ea62"
     },
     {
       "index": 11,
       "filename": "part_011.txt",
       "base64Bytes": 4000000,
       "decodedBytes": 3000000,
-      "sha256": "127c91e1cd9f16a50c023e779b76ddf6d884767625d55a0093623b3c111b14e4"
+      "sha256": "1cba08c75013c4448792ef7c541af8598d0afcd4a789f7956ce9e868a6c21302"
     },
     {
       "index": 12,
       "filename": "part_012.txt",
       "base64Bytes": 4000000,
       "decodedBytes": 3000000,
-      "sha256": "c5d4c6f41181e80a9b6dad032b4d5c05a73bc4c04bc543341c47cf9c228ad15a"
+      "sha256": "88838c25a8d1074866adc540a72820226b0786c673918a89408f8a59fbc0cc08"
     },
     {
       "index": 13,
       "filename": "part_013.txt",
       "base64Bytes": 4000000,
       "decodedBytes": 3000000,
-      "sha256": "2b43c93ddbee61c12cf4d3f8eadbd92238a97832e9b433ddc73586d8e2c99728"
+      "sha256": "082972570dbadc620710aa2d04725c5ddc563d758d15c0e54210820c557947be"
     },
     {
       "index": 14,
       "filename": "part_014.txt",
       "base64Bytes": 4000000,
       "decodedBytes": 3000000,
-      "sha256": "8b92570ee32f3659b95b5f37a02db7161f9f46b85fabcf719393ab9e30c56ce6"
+      "sha256": "7e354a3b09491dee4db5c18944e27b2744d11bf9da2d637a02a1a6ad0b33972d"
     },
     {
       "index": 15,
       "filename": "part_015.txt",
       "base64Bytes": 4000000,
       "decodedBytes": 3000000,
-      "sha256": "46f4133138bc2027fa507952519c48f5ecf86c96c94776ed5d430505c8e116b2"
+      "sha256": "d16e9fcf0a1e573a4fbae4e2447fad292e746e8b54fcb7add00834eb25237b4b"
     },
     {
       "index": 16,
       "filename": "part_016.txt",
       "base64Bytes": 4000000,
       "decodedBytes": 3000000,
-      "sha256": "0683fa04f3484d3b5e40fc9ac98766840e5860a365d66f212b90909c58b914d1"
+      "sha256": "2d836caa5bb3d63295d39b3cfe1b90d2b877a01b4f15e022e26389b53b55fff4"
     },
     {
       "index": 17,
       "filename": "part_017.txt",
       "base64Bytes": 4000000,
       "decodedBytes": 3000000,
-      "sha256": "c1a28fbba875e0db0aa20c2483afa20d8a555655409c54af0ed9185574a3f1be"
+      "sha256": "62d22a8de7a70211ca75b27a1bf57c4370caa0797bf91d94412d6abafa2999ab"
     },
     {
       "index": 18,
       "filename": "part_018.txt",
-      "base64Bytes": 3718808,
-      "decodedBytes": 2789106,
-      "sha256": "0f5be46d760fdea780ff660e6bb7b72673dd558d15af5d9c7f82a6b87a4b856e"
+      "base64Bytes": 3793560,
+      "decodedBytes": 2845170,
+      "sha256": "73f2a3ab0243c72880c90ef3daf18a15c17ce95d5cb4819eb187c7c119eb9bb5"
     }
   ]
 }

@@ -79,6 +79,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
@@ -86,6 +87,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.R
 import com.example.data.media.MediaCompressor
 import com.example.data.model.AuthorStatusGroup
 import com.example.data.model.DirectoryUser
@@ -287,9 +289,36 @@ fun StatusStoryViewerDialog(
                             SupabaseStorageAsyncImage(
                                 mediaUrl = animatedStatus.mediaUrl,
                                 storagePath = animatedStatus.storagePath,
-                                contentDescription = "صورة القصة",
+                                contentDescription = stringResource(id = R.string.status_photo_desc),
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier.fillMaxSize(),
+                                loading = {
+                                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        CircularProgressIndicator(color = Color.White)
+                                    }
+                                },
+                                error = { onRetry ->
+                                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                                            modifier = Modifier
+                                                .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
+                                                .padding(horizontal = 20.dp, vertical = 14.dp),
+                                        ) {
+                                            Text(
+                                                text = stringResource(id = R.string.status_media_retry),
+                                                color = Color.White,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                            )
+                                            WesalSecondaryButton(
+                                                text = stringResource(id = R.string.retry_action),
+                                                icon = Icons.Rounded.Refresh,
+                                                onClick = onRetry,
+                                            )
+                                        }
+                                    }
+                                },
                             )
                         } else {
                             val bmp by produceState(
@@ -400,7 +429,7 @@ fun StatusStoryViewerDialog(
                                             style = MaterialTheme.typography.bodyMedium,
                                         )
                                         WesalSecondaryButton(
-                                            text = "إعادة المحاولة",
+                                            text = stringResource(id = R.string.retry_action),
                                             icon = Icons.Rounded.Refresh,
                                             onClick = {
                                                 if (vFile?.name?.startsWith("story_") == true) {

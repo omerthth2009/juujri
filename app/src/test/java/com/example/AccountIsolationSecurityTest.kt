@@ -314,8 +314,10 @@ class AccountIsolationSecurityTest {
             audienceUids = listOf("uid_a", "uid_accepted_friend"),
         )
 
-        // Stranger Account B has no accepted contacts
-        assertFalse(publicStory.isVisibleTo("uid_b", emptySet()))
+        // EVERYONE is visible to non-excluded signed-in users, but blocked/excluded users cannot see it
+        assertTrue(publicStory.isVisibleTo("uid_b", emptySet()))
+        assertFalse(publicStory.copy(excludedViewerIds = listOf("uid_b")).isVisibleTo("uid_b", emptySet()))
+        // Stranger Account B must NEVER see EXCLUDE or CUSTOM stories
         assertFalse(excludeStory.isVisibleTo("uid_b", emptySet()))
         assertFalse(customStory.isVisibleTo("uid_b", emptySet()))
 

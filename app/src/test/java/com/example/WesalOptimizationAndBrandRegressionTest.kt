@@ -86,19 +86,30 @@ class WesalOptimizationAndBrandRegressionTest {
         }
         val olderTs = Timestamp(olderCal.time)
 
-        val arabicLocale = java.util.Locale("ar")
-        val expectedOlderSep = java.text.SimpleDateFormat("d MMMM yyyy", arabicLocale).format(olderTs.toDate())
-        val expectedOlderList = java.text.SimpleDateFormat("dd/MM", arabicLocale).format(olderTs.toDate())
-        val expectedYesterdayList = java.text.SimpleDateFormat("dd/MM", arabicLocale).format(yesterdayTs.toDate())
+        val prevLocale = java.util.Locale.getDefault()
+        try {
+            val arabicLocale = java.util.Locale.forLanguageTag("ar")
+            java.util.Locale.setDefault(arabicLocale)
+            val expectedOlderSep = java.text.SimpleDateFormat("d MMMM yyyy", arabicLocale).format(olderTs.toDate())
+            val expectedOlderList = java.text.SimpleDateFormat("dd/MM", arabicLocale).format(olderTs.toDate())
+            val expectedYesterdayList = java.text.SimpleDateFormat("dd/MM", arabicLocale).format(yesterdayTs.toDate())
 
-        assertEquals("اليوم", formatDateSeparator(todayTs))
-        assertEquals("أمس", formatDateSeparator(yesterdayTs))
-        assertEquals(expectedOlderSep, formatDateSeparator(olderTs))
+            assertEquals("اليوم", formatDateSeparator(todayTs))
+            assertEquals("أمس", formatDateSeparator(yesterdayTs))
+            assertEquals(expectedOlderSep, formatDateSeparator(olderTs))
 
-        val expectedTodayTime = formatTimeShort(todayTs)
-        assertEquals(expectedTodayTime, formatChatListTime(todayTs))
-        assertEquals(expectedYesterdayList, formatChatListTime(yesterdayTs))
-        assertEquals(expectedOlderList, formatChatListTime(olderTs))
+            val expectedTodayTime = formatTimeShort(todayTs)
+            assertEquals(expectedTodayTime, formatChatListTime(todayTs))
+            assertEquals(expectedYesterdayList, formatChatListTime(yesterdayTs))
+            assertEquals(expectedOlderList, formatChatListTime(olderTs))
+
+            // Verify dynamic switch to English locale without stale ThreadLocal cache
+            java.util.Locale.setDefault(java.util.Locale.ENGLISH)
+            assertEquals("Today", formatDateSeparator(todayTs))
+            assertEquals("Yesterday", formatDateSeparator(yesterdayTs))
+        } finally {
+            java.util.Locale.setDefault(prevLocale)
+        }
 
         val timestamps = listOf(todayTs, yesterdayTs, olderTs, Timestamp(Date(1_700_000_000_000L)))
         val results = (0 until 8).map { worker ->

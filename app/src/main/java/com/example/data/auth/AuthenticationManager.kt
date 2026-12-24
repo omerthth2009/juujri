@@ -43,6 +43,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.awaitClose
@@ -66,9 +67,13 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicLong
 
 private const val AUTH_LOG_TAG = "AuthenticationManager"
+internal const val DEFAULT_PROFILE_LINK_TIMEOUT_MS = 18_000L
+internal const val DEFAULT_POST_LINK_TASK_TIMEOUT_MS = 8_000L
 
 enum class SignInMode {
     SILENT,
@@ -152,6 +157,11 @@ interface FirestoreProfileGateway {
 
     suspend fun registerDeviceSession(sessionId: String): Result<Unit>
     suspend fun syncFcmToken(expectedUid: String? = null)
+    suspend fun syncFcmToken(
+        expectedUid: String?,
+        sessionId: String?,
+        languageTag: String?,
+    ) = syncFcmToken(expectedUid = expectedUid)
     suspend fun prepareForSignOut(uid: String)
 }
 
@@ -560,6 +570,18 @@ class AuthRepositoryProfileGateway(
         readyRepo().syncFcmToken(expectedUid = expectedUid)
     }
 
+    override suspend fun syncFcmToken(
+        expectedUid: String?,
+        sessionId: String?,
+        languageTag: String?,
+    ) {
+        readyRepo().syncFcmToken(
+            expectedUid = expectedUid,
+            sessionId = sessionId,
+            languageTag = languageTag,
+        )
+    }
+
     override suspend fun prepareForSignOut(uid: String) {
         readyRepo().prepareRemoteSignOut(uid)
     }
@@ -604,6 +626,7 @@ class AuthenticationManager(
     private val clockMillis: () -> Long = { System.currentTimeMillis() },
     private val onClearLocalAccountState: suspend () -> Unit = {},
     private val onClearLocalAccountStateWithRequest: (suspend (LocalAccountCleanupRequest) -> Unit)? = null,
+    private val profileLinkTimeoutMs: Long = DEFAULT_PROFILE_LINK_TIMEOUT_MS,
 ) {
     private val signInMutex = Mutex()
     private val profileLinkMutex = Mutex()
@@ -616,6 +639,9 @@ class AuthenticationManager(
     private val profileObserveNonce = MutableStateFlow(0)
     private val profileListenerError = MutableStateFlow<Pair<String, String>?>(null)
     private val sessionGeneration = AtomicLong(0L)
+    private val epochLock = Any()
+    @Volatile
+    private var currentSessionEpochUid: String? = authGateway.currentAccount?.uid
     @Volatile
     private var lastObservedUid: String? = authGateway.currentAccount?.uid
     @Volatile
@@ -624,6 +650,26 @@ class AuthenticationManager(
     private var isSigningOut: Boolean = false
     @Volatile
     private var activeSignInSessionTimestampMs: Long? = null
+    @Volatile
+    private var lastLinkedUid: String? = null
+    @Volatile
+    private var lastLinkedEpoch: Long = -1L
+    @Volatile
+    private var postLinkJob: Job? = null
+
+    private fun advanceOrGetEpochForUid(newUid: String?): Long = synchronized(epochLock) {
+        if (currentSessionEpochUid != newUid) {
+            currentSessionEpochUid = newUid
+            sessionGeneration.incrementAndGet()
+        } else {
+            sessionGeneration.get()
+        }
+    }
+
+    private fun forceAdvanceEpoch(newUid: String?): Long = synchronized(epochLock) {
+        currentSessionEpochUid = newUid
+        sessionGeneration.incrementAndGet()
+    }
 
     private val _currentAccount = MutableStateFlow(authGateway.currentAccount)
     val currentAccount: StateFlow<AuthenticatedAccount?> = _currentAccount.asStateFlow()
@@ -755,13 +801,13 @@ class AuthenticationManager(
                 val newUid = account?.uid
                 val prevUid = lastObservedUid
                 lastObservedUid = newUid
-                val transitionEpoch = if (prevUid != newUid) {
-                    sessionGeneration.incrementAndGet()
-                } else {
-                    sessionGeneration.get()
-                }
+                val transitionEpoch = advanceOrGetEpochForUid(newUid)
 
                 if (account == null) {
+                    postLinkJob?.cancel()
+                    postLinkJob = null
+                    lastLinkedUid = null
+                    lastLinkedEpoch = -1L
                     WesalCrashlytics.setUserId(null, authStateLabel = "signed_out")
                     profileLinkStatus.value = ProfileLinkStatus()
                     profileListenerError.value = null
@@ -786,6 +832,10 @@ class AuthenticationManager(
                 } else {
                     WesalCrashlytics.setUserId(account.uid, authStateLabel = "authenticated")
                     if (prevUid != null && prevUid != newUid) {
+                        postLinkJob?.cancel()
+                        postLinkJob = null
+                        lastLinkedUid = null
+                        lastLinkedEpoch = -1L
                         sessionWriteMutex.withLock {
                             if (sessionGeneration.get() == transitionEpoch && authGateway.currentAccount?.uid == newUid) {
                                 runCatching { sessionStore.clearCachedAuthSession() }
@@ -817,7 +867,11 @@ class AuthenticationManager(
                                 }
                         }
                     }
-                    linkAccountInternal(account, forceRefresh = prevUid != null && prevUid != newUid)
+                    linkAccountInternal(
+                        account = account,
+                        forceRefresh = prevUid != null && prevUid != newUid,
+                        expectedEpoch = transitionEpoch,
+                    )
                 }
             }
         }
@@ -954,12 +1008,12 @@ class AuthenticationManager(
         }
         return exchangeResult.fold(
             onSuccess = { account ->
-                val exchangeEpoch = if (previousUid != account.uid) {
-                    sessionGeneration.incrementAndGet()
-                } else {
-                    sessionGeneration.get()
-                }
+                val exchangeEpoch = advanceOrGetEpochForUid(account.uid)
                 if (previousUid != null && previousUid != account.uid) {
+                    postLinkJob?.cancel()
+                    postLinkJob = null
+                    lastLinkedUid = null
+                    lastLinkedEpoch = -1L
                     sessionWriteMutex.withLock {
                         if (sessionGeneration.get() == exchangeEpoch && authGateway.currentAccount?.uid == account.uid) {
                             runCatching { sessionStore.clearCachedAuthSession() }
@@ -991,7 +1045,11 @@ class AuthenticationManager(
                             }
                     }
                 }
-                linkAccountInternal(account, forceRefresh = previousUid != null && previousUid != account.uid)
+                linkAccountInternal(
+                    account = account,
+                    forceRefresh = previousUid != null && previousUid != account.uid,
+                    expectedEpoch = exchangeEpoch,
+                )
                 GoogleSignInOutcome.Success(account)
             },
             onFailure = { err ->
@@ -1088,21 +1146,43 @@ class AuthenticationManager(
             ?: return Result.failure(IllegalStateException("يجب تسجيل الدخول بحساب Google أولاً."))
         profileListenerError.value = null
         profileObserveNonce.value += 1
-        return linkAccountInternal(account, forceRefresh = true)
+        return linkAccountInternal(
+            account = account,
+            forceRefresh = true,
+            expectedEpoch = sessionGeneration.get(),
+            bypassEpochDedupe = true,
+        )
     }
 
     private suspend fun linkAccountInternal(
         account: AuthenticatedAccount,
         forceRefresh: Boolean,
+        expectedEpoch: Long = sessionGeneration.get(),
+        bypassEpochDedupe: Boolean = false,
     ): Result<Unit> = profileLinkMutex.withLock {
+        if (isSigningOut ||
+            sessionGeneration.get() != expectedEpoch ||
+            authGateway.currentAccount?.uid != account.uid
+        ) {
+            return@withLock Result.failure(
+                CancellationException("Session changed before profile link started")
+            )
+        }
         val currentStatus = profileLinkStatus.value
-        if (!forceRefresh && currentStatus.uid == account.uid) {
-            return@withLock if (currentStatus.isLinked && currentStatus.syncError == null) {
-                Result.success(Unit)
-            } else {
-                Result.failure(
-                    IllegalStateException(currentStatus.syncError ?: "تعذر مزامنة بيانات حسابك")
-                )
+        val alreadyLinkedThisEpoch = !bypassEpochDedupe &&
+            lastLinkedUid == account.uid &&
+            lastLinkedEpoch == expectedEpoch &&
+            currentStatus.uid == account.uid &&
+            currentStatus.isLinked &&
+            currentStatus.syncError == null
+        if (alreadyLinkedThisEpoch) {
+            return@withLock Result.success(Unit)
+        }
+        if (!forceRefresh && currentStatus.uid == account.uid && !currentStatus.isSyncing) {
+            if (currentStatus.isLinked && currentStatus.syncError == null) {
+                return@withLock Result.success(Unit)
+            } else if (currentStatus.syncError != null) {
+                return@withLock Result.failure(IllegalStateException(currentStatus.syncError))
             }
         }
         profileLinkStatus.value = ProfileLinkStatus(
@@ -1112,34 +1192,90 @@ class AuthenticationManager(
             syncError = null,
         )
         val linkResult = withContext(ioDispatcher) {
-            profileGateway.linkGoogleAccountToProfile(account)
+            withTimeoutOrNull(profileLinkTimeoutMs) {
+                profileGateway.linkGoogleAccountToProfile(account)
+            } ?: Result.failure(
+                TimeoutException("استغرقت مزامنة الحساب وقتاً طويلاً، يرجى التحقق من الإنترنت والمحاولة مرة أخرى")
+            )
+        }
+        if (isSigningOut ||
+            sessionGeneration.get() != expectedEpoch ||
+            authGateway.currentAccount?.uid != account.uid
+        ) {
+            return@withLock Result.failure(
+                CancellationException("Session changed during profile link")
+            )
         }
         return@withLock linkResult.fold(
             onSuccess = {
-                withContext(ioDispatcher) {
-                    val sessionId = runCatching {
-                        sessionStore.getOrCreateDeviceSessionId(account.uid)
-                    }.getOrDefault("")
-                    if (sessionId.isNotBlank()) {
-                        runCatching { profileGateway.registerDeviceSession(sessionId) }
-                    }
-                    runCatching { profileGateway.syncFcmToken(expectedUid = account.uid) }
-                }
+                lastLinkedUid = account.uid
+                lastLinkedEpoch = expectedEpoch
                 profileLinkStatus.value = ProfileLinkStatus(
                     uid = account.uid,
                     isSyncing = false,
                     isLinked = true,
                     syncError = null,
                 )
+                postLinkJob?.cancel()
+                postLinkJob = managerScope.launch(ioDispatcher) {
+                    if (isSigningOut ||
+                        sessionGeneration.get() != expectedEpoch ||
+                        authGateway.currentAccount?.uid != account.uid
+                    ) {
+                        return@launch
+                    }
+                    val sessionId = withTimeoutOrNull(DEFAULT_POST_LINK_TASK_TIMEOUT_MS) {
+                        runCatching { sessionStore.getOrCreateDeviceSessionId(account.uid) }.getOrDefault("")
+                    }.orEmpty()
+                    if (sessionId.isNotBlank() &&
+                        !isSigningOut &&
+                        sessionGeneration.get() == expectedEpoch &&
+                        authGateway.currentAccount?.uid == account.uid
+                    ) {
+                        withTimeoutOrNull(DEFAULT_POST_LINK_TASK_TIMEOUT_MS) {
+                            runCatching { profileGateway.registerDeviceSession(sessionId) }
+                                .onFailure { err ->
+                                    if (err is CancellationException) throw err
+                                    Log.w(AUTH_LOG_TAG, "registerDeviceSession failed: ${err.message}")
+                                }
+                        }
+                    }
+                    if (!isSigningOut &&
+                        sessionGeneration.get() == expectedEpoch &&
+                        authGateway.currentAccount?.uid == account.uid
+                    ) {
+                        withTimeoutOrNull(DEFAULT_POST_LINK_TASK_TIMEOUT_MS) {
+                            val activeLang = java.util.Locale.getDefault().language.let {
+                                if (it.equals("ar", ignoreCase = true)) "ar" else "en"
+                            }
+                            runCatching {
+                                profileGateway.syncFcmToken(
+                                    expectedUid = account.uid,
+                                    sessionId = sessionId.takeIf { it.isNotBlank() },
+                                    languageTag = activeLang,
+                                )
+                            }
+                                .onFailure { err ->
+                                    if (err is CancellationException) throw err
+                                    Log.w(AUTH_LOG_TAG, "syncFcmToken failed: ${err.message}")
+                                }
+                        }
+                    }
+                }
                 Result.success(Unit)
             },
             onFailure = { err ->
+                if (err is CancellationException) throw err
                 WesalCrashlytics.reportError(
                     domain = ErrorDomain.AUTH,
                     stage = "profile_link",
                     throwable = err,
                 )
-                val msg = extractProfileSyncFirestoreMessage(err, "تعذر مزامنة بيانات حسابك")
+                val msg = if (err is TimeoutException) {
+                    err.message ?: "استغرقت مزامنة الحساب وقتاً طويلاً، يرجى المحاولة مرة أخرى"
+                } else {
+                    extractProfileSyncFirestoreMessage(err, "تعذر مزامنة بيانات حسابك")
+                }
                 profileLinkStatus.value = ProfileLinkStatus(
                     uid = account.uid,
                     isSyncing = false,
@@ -1255,7 +1391,11 @@ class AuthenticationManager(
         signOutMutex.withLock {
             withContext(NonCancellable) {
                 isSigningOut = true
-                val signOutEpoch = sessionGeneration.incrementAndGet()
+                postLinkJob?.cancel()
+                postLinkJob = null
+                lastLinkedUid = null
+                lastLinkedEpoch = -1L
+                val signOutEpoch = forceAdvanceEpoch(null)
                 try {
                     val uid = authGateway.currentAccount?.uid
                     runCatching { beforeSignOut() }

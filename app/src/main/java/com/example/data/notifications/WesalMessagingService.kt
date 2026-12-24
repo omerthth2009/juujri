@@ -1,5 +1,7 @@
 package com.example.data.notifications
 
+import com.example.R
+import com.example.core.i18n.AppLocaleHelper
 import com.example.data.ai.ensureAppCheckConfigured
 import com.example.data.work.FcmTokenSyncScheduler
 import com.google.firebase.Firebase
@@ -29,18 +31,22 @@ class WesalMessagingService : FirebaseMessagingService() {
         if (FirebaseApp.getApps(applicationContext).isEmpty()) return
         val activeUid = Firebase.auth.currentUser?.uid
         if (activeUid.isNullOrBlank()) return
+        val localized = AppLocaleHelper.localizedContext(applicationContext)
         val data = message.data
         val targetUid = data["recipientUid"]?.takeIf { it.isNotBlank() }
         if (targetUid != null && targetUid != activeUid) return
         val type = data["type"].orEmpty()
+        val messageType = data["messageType"].orEmpty()
         val chatId = data["chatId"].orEmpty()
         val callId = data["callId"].orEmpty()
         val messageId = data["messageId"].orEmpty()
 
-        val title = data["title"]?.takeIf { it.isNotBlank() }
+        val title = data["chatTitle"]?.takeIf { it.isNotBlank() }
+            ?: data["senderName"]?.takeIf { it.isNotBlank() }
+            ?: data["title"]?.takeIf { it.isNotBlank() }
             ?: message.notification?.title
-            ?: "وصال"
-        val body = data["body"]?.takeIf { it.isNotBlank() }
+            ?: localized.getString(R.string.app_name)
+        val rawBody = data["body"]?.takeIf { it.isNotBlank() }
             ?: message.notification?.body
             ?: ""
 
@@ -48,9 +54,7 @@ class WesalMessagingService : FirebaseMessagingService() {
         val nowMs = System.currentTimeMillis()
 
         if (type.equals("MISSED_CALL", ignoreCase = true)) {
-            val isVideo = data["isVideo"]?.equals("true", ignoreCase = true) == true ||
-                data["callType"]?.equals("VIDEO", ignoreCase = true) == true ||
-                body.contains("فيديو")
+            val isVideo = WesalNotificationHelper.isVideoCallPayload(data)
             if (callId.isNotBlank()) {
                 WesalNotificationHelper.cancelCallNotification(applicationContext, callId)
                 WesalNotificationHelper.showMissedCallNotification(
@@ -69,9 +73,7 @@ class WesalMessagingService : FirebaseMessagingService() {
             if (sentAtMs != null && sentAtMs > 0L && (nowMs - sentAtMs) > 75_000L) {
                 return
             }
-            val isVideo = data["isVideo"]?.equals("true", ignoreCase = true) == true ||
-                data["callType"]?.equals("VIDEO", ignoreCase = true) == true ||
-                body.contains("فيديو")
+            val isVideo = WesalNotificationHelper.isVideoCallPayload(data)
             val isGroupCall = data["groupCall"]?.equals("true", ignoreCase = true) == true
             if (!isGroupCall && callId.isNotBlank()) {
                 WesalNotificationHelper.showIncomingCallNotification(
@@ -92,14 +94,23 @@ class WesalMessagingService : FirebaseMessagingService() {
         val isGroup = type.equals("GROUP_MESSAGE", ignoreCase = true) ||
             data["isGroup"]?.equals("true", ignoreCase = true) == true
 
-        if (body.isNotBlank() || title.isNotBlank()) {
+        val resolvedBody = WesalNotificationHelper.formatStructuredMessageBody(
+            context = applicationContext,
+            messageType = messageType.ifBlank { type },
+            rawBody = rawBody,
+            fileName = data["fileName"],
+            pollQuestion = data["pollQuestion"],
+            locationLabel = data["locationLabel"],
+        )
+
+        if (resolvedBody.isNotBlank() || title.isNotBlank()) {
             if (chatId.isNotBlank()) {
                 WesalNotificationHelper.recordFcmChatAlert(chatId, nowMs)
             }
             WesalNotificationHelper.showMessageNotification(
                 context = applicationContext,
                 title = title,
-                body = body.ifBlank { "رسالة جديدة عبر وصال" },
+                body = resolvedBody,
                 chatId = chatId,
                 messageId = messageId,
                 expectedUid = activeUid,

@@ -60,7 +60,7 @@ internal class AuthProfileUsernameDelegate(
 
             val privateRef = db.collection("users").document(uid)
             val dirRef = db.collection("directory").document(uid)
-            val (existingPrivate, existingDir) = coroutineScope {
+            val (rawPrivate, rawDir) = coroutineScope {
                 val privDeferred = async {
                     try {
                         FirestoreProvider.getDocumentServerFirst(privateRef, timeoutMs = 10_000L)
@@ -85,11 +85,21 @@ internal class AuthProfileUsernameDelegate(
                 }
                 privDeferred.await() to dirDeferred.await()
             }
+            val usedCacheFallback = rawPrivate == null || rawDir == null
+            val existingPrivate = rawPrivate ?: runCatching {
+                withTimeoutOrNull(2_000L) { privateRef.get(Source.CACHE).await() }
+            }.getOrNull()?.takeIf { it.exists() }
+            val existingDir = rawDir ?: runCatching {
+                withTimeoutOrNull(2_000L) { dirRef.get(Source.CACHE).await() }
+            }.getOrNull()?.takeIf { it.exists() }
             if (existingPrivate == null) {
                 return Result.failure(IllegalStateException("تعذر الوصول للخادم لتجهيز الحساب، تحقق من الاتصال بالإنترنت ثم حاول مجدداً"))
             }
             if (existingDir == null) {
                 return Result.failure(IllegalStateException("تعذر مزامنة دليل الحساب، تحقق من الاتصال بالإنترنت ثم حاول مجدداً"))
+            }
+            if (usedCacheFallback && existingPrivate.exists() && existingDir.exists()) {
+                return Result.success(Unit)
             }
 
             var showOnline = true
@@ -165,38 +175,48 @@ internal class AuthProfileUsernameDelegate(
                 if (safePhoto != null && !hasExplicitPhotoUrlField && obj?.photoBase64.isNullOrBlank()) {
                     updates["photoUrl"] = safePhoto
                 }
-                if (existingUsername != null &&
-                    existingNormalized != null &&
-                    obj?.normalizedUsername.isNullOrBlank() &&
-                    UsernamePolicy.validateExisting(existingUsername) is UsernameValidationResult.Valid
-                ) {
-                    currentOp = OperationType.GET
-                    currentPath = "usernames/$existingNormalized"
-                    val usernameSnap = FirestoreProvider.getDocumentServerFirst(
-                        db.collection("usernames").document(existingNormalized),
-                        timeoutMs = 5_000L,
-                    )
-                    if (usernameSnap != null && usernameSnap.exists() && usernameSnap.getString("uid") == uid) {
-                        updates["normalizedUsername"] = existingNormalized
-                    }
-                }
                 pendingPrivateUpdate = updates
+            }
+
+            var checkedUsernameSnapKey: String? = null
+            var checkedUsernameOwned: Boolean? = null
+            suspend fun isUsernameOwnedInRegistry(normalized: String): Boolean {
+                if (checkedUsernameSnapKey == normalized && checkedUsernameOwned != null) {
+                    return checkedUsernameOwned!!
+                }
+                val dirNorm = existingDir.getString("normalizedUsername")
+                if (existingDir.exists() && dirNorm == normalized) {
+                    checkedUsernameSnapKey = normalized
+                    checkedUsernameOwned = true
+                    return true
+                }
+                currentOp = OperationType.GET
+                currentPath = "usernames/$normalized"
+                val usernameSnap = FirestoreProvider.getDocumentServerFirst(
+                    db.collection("usernames").document(normalized),
+                    timeoutMs = 5_000L,
+                )
+                val owned = usernameSnap != null && usernameSnap.exists() && usernameSnap.getString("uid") == uid
+                checkedUsernameSnapKey = normalized
+                checkedUsernameOwned = owned
+                return owned
+            }
+
+            val currentPrivateUpdate = pendingPrivateUpdate
+            if (currentPrivateUpdate != null &&
+                existingUsername != null &&
+                existingNormalized != null &&
+                existingObj?.normalizedUsername.isNullOrBlank() &&
+                UsernamePolicy.validateExisting(existingUsername) is UsernameValidationResult.Valid
+            ) {
+                if (isUsernameOwnedInRegistry(existingNormalized)) {
+                    pendingPrivateUpdate = currentPrivateUpdate + ("normalizedUsername" to existingNormalized)
+                }
             }
 
             val validatedUsername = existingUsername?.let { UsernamePolicy.validateExisting(it) as? UsernameValidationResult.Valid }
             val usernameOwnedInRegistry = if (validatedUsername != null) {
-                val existingDirNorm = existingDir.getString("normalizedUsername")
-                if (existingDir.exists() && existingDirNorm == validatedUsername.normalizedUsername) {
-                    true
-                } else {
-                    currentOp = OperationType.GET
-                    currentPath = "usernames/${validatedUsername.normalizedUsername}"
-                    val usernameSnap = FirestoreProvider.getDocumentServerFirst(
-                        db.collection("usernames").document(validatedUsername.normalizedUsername),
-                        timeoutMs = 5_000L,
-                    )
-                    usernameSnap != null && usernameSnap.exists() && usernameSnap.getString("uid") == uid
-                }
+                isUsernameOwnedInRegistry(validatedUsername.normalizedUsername)
             } else {
                 false
             }
@@ -309,7 +329,15 @@ internal class AuthProfileUsernameDelegate(
                 }
                 syncBatch.update(dirRef, dirUpdates)
             }
-            syncBatch.commit().await()
+            val committed = withTimeoutOrNull(10_000L) {
+                syncBatch.commit().await()
+                true
+            } ?: false
+            if (!committed) {
+                return Result.failure(
+                    IllegalStateException("انتهت مهلة حفظ بيانات الحساب، تحقق من الاتصال بالإنترنت ثم أعد المحاولة")
+                )
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1004,16 +1032,21 @@ internal class AuthProfileUsernameDelegate(
         tokenOverride: String? = null,
         expectedUid: String? = null,
         propagateFailures: Boolean = false,
+        sessionId: String? = null,
+        languageTag: String? = null,
     ): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.success(Unit)
         val cleanExpectedUid = expectedUid?.trim()?.takeIf { it.isNotEmpty() }
         if (cleanExpectedUid != null && uid != cleanExpectedUid) {
             return Result.success(Unit)
         }
+        val cleanSessionId = sessionId?.trim()?.takeIf { it.isNotEmpty() }
+        val normalizedLang = if (languageTag?.trim()?.lowercase()?.startsWith("ar") == true) "ar" else "en"
         return try {
             val token = tokenOverride?.takeIf { it.isNotBlank() }
                 ?: withTimeoutOrNull(2_000L) { FirebaseMessaging.getInstance().token.await() }.orEmpty()
             if (token.isNotBlank()) {
+                val safeToken = token.take(512)
                 val writeOutcome = withTimeoutOrNull(3_000L) {
                     if (auth.currentUser?.uid != uid || (cleanExpectedUid != null && auth.currentUser?.uid != cleanExpectedUid)) {
                         return@withTimeoutOrNull false
@@ -1022,16 +1055,32 @@ internal class AuthProfileUsernameDelegate(
                     if (auth.currentUser?.uid != uid || (cleanExpectedUid != null && auth.currentUser?.uid != cleanExpectedUid)) {
                         return@withTimeoutOrNull false
                     }
+                    // Write legacy single-token field for backwards compatibility with deployed functions.
                     db.collection("users").document(uid).update(
                         mapOf(
-                            "fcmToken" to token.take(512),
+                            "fcmToken" to safeToken,
                             "updatedAt" to FieldValue.serverTimestamp(),
                         )
                     ).await()
+                    // Also record token & locale per device session for multi-device fan-out.
+                    // Non-fatal so older deployed firestore.rules without session fcmToken/language do not fail sync.
+                    if (cleanSessionId != null) {
+                        runCatching {
+                            db.collection("users").document(uid)
+                                .collection("sessions").document(cleanSessionId)
+                                .update(
+                                    mapOf(
+                                        "fcmToken" to safeToken,
+                                        "language" to normalizedLang,
+                                        "lastActiveAt" to FieldValue.serverTimestamp(),
+                                    )
+                                ).await()
+                        }
+                    }
                     true
                 }
                 if (writeOutcome == null && propagateFailures) {
-                    return Result.failure(java.io.IOException("انتهت مهلة تحديث رمز الإشعارات"))
+                    return Result.failure(java.io.IOException("Timed out syncing push notification token"))
                 }
             }
             Result.success(Unit)

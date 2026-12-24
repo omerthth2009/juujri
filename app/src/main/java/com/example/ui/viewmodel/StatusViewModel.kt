@@ -91,13 +91,26 @@ class StatusViewModel(
         .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
-    private val activeStatusesFlow = statusRepository.observeActiveStatuses(currentUserId)
-        .catch { emit(emptyList()) }
-        .shareIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000L),
-            replay = 1,
-        )
+    val permissionNotice: StateFlow<Boolean> = statusRepository.lastAudiencePermissionDenied
+
+    private val activeStatusesResultFlow: SharedFlow<Result<List<StatusItem>>> =
+        statusRepository.observeActiveStatuses(currentUserId)
+            .map { Result.success(it) }
+            .catch { error ->
+                val firestoreError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (firestoreError == null && error is CancellationException) throw error
+                emit(Result.failure(error))
+            }
+            .shareIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000L),
+                replay = 1,
+            )
+
+    private val activeStatusesFlow = activeStatusesResultFlow
+        .map { it.getOrDefault(emptyList()) }
 
     private val statusContactUidsFlow = combine(
         acceptedContacts,
@@ -176,11 +189,16 @@ class StatusViewModel(
         currentUserProfile.value?.blockedUserIds?.toSet() ?: emptySet()
 
     val statusesState: StateFlow<UiState<List<AuthorStatusGroup>>> = combine(
-        activeStatusesFlow,
+        activeStatusesResultFlow,
         currentUserProfile,
         directoryUsers,
         acceptedContacts,
-    ) { items, profile, dirList, accepted ->
+    ) { result, profile, dirList, accepted ->
+        val err = result.exceptionOrNull()
+        if (err != null) {
+            return@combine UiState.Error(extractRootFirestoreMessage(err, "Could not load updates")) as UiState<List<AuthorStatusGroup>>
+        }
+        val items = result.getOrDefault(emptyList())
         val contactIds = accepted.map { it.uid }.toSet() + (profile?.savedContactIds ?: emptyList())
         val dirById = dirList.associateBy { it.uid }
         val mutedAuthors = profile?.mutedStoryAuthorIds?.toSet() ?: emptySet()
@@ -220,7 +238,7 @@ class StatusViewModel(
             .filterIsInstance<FirebaseFirestoreException>()
             .firstOrNull()
         if (firestoreError == null && error is CancellationException) throw error
-        emit(UiState.Error(extractRootFirestoreMessage(error, "تعذر تحميل القصص")))
+        emit(UiState.Error(extractRootFirestoreMessage(error, "Could not load updates")))
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
     val myArchiveState: StateFlow<UiState<List<StatusItem>>> = statusRepository.observeMyStoryArchive(currentUserId)

@@ -199,6 +199,8 @@ service cloud.firestore {
              data.appVersion is string && data.appVersion.size() >= 1 && data.appVersion.size() <= 24 &&
              data.currentSession is bool &&
              data.revoked is bool &&
+             (!('fcmToken' in data) || (data.fcmToken is string && data.fcmToken.size() <= 512)) &&
+             (!('language' in data) || (data.language is string && data.language in ['en', 'ar'])) &&
              data.lastActiveAt is timestamp && data.lastActiveAt <= request.time &&
              data.createdAt is timestamp && data.createdAt <= request.time;
     }
@@ -476,6 +478,7 @@ service cloud.firestore {
         data.expiresAt > request.time &&
         !(request.auth.uid in data.get('excludedViewerIds', [])) &&
         (
+          data.get('privacyMode', 'CONTACTS') == 'EVERYONE' ||
           ('audienceUids' in data && request.auth.uid in data.audienceUids) ||
           (data.get('privacyMode', 'CONTACTS') == 'CUSTOM' && request.auth.uid in data.get('allowedViewerIds', []))
         )
@@ -688,7 +691,7 @@ service cloud.firestore {
                          isValidId(sessionId) &&
                          request.auth.uid == userId &&
                          incoming().keys().hasAll(['deviceName', 'platform', 'appVersion', 'currentSession', 'revoked', 'lastActiveAt', 'createdAt']) &&
-                         incoming().keys().hasOnly(['deviceName', 'platform', 'appVersion', 'currentSession', 'revoked', 'lastActiveAt', 'createdAt']) &&
+                         incoming().keys().hasOnly(['deviceName', 'platform', 'appVersion', 'currentSession', 'revoked', 'lastActiveAt', 'createdAt', 'fcmToken', 'language']) &&
                          isValidSession(incoming());
         allow update: if isSignedIn() &&
                          isValidId(userId) &&
@@ -696,7 +699,7 @@ service cloud.firestore {
                          request.auth.uid == userId &&
                          isValidSession(incoming()) &&
                          incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['deviceName', 'appVersion', 'currentSession', 'revoked', 'lastActiveAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly(['deviceName', 'appVersion', 'currentSession', 'revoked', 'lastActiveAt', 'fcmToken', 'language']);
         allow delete: if isSignedIn() && isValidId(userId) && isValidId(sessionId) && request.auth.uid == userId;
       }
 
@@ -1336,7 +1339,14 @@ service cloud.firestore {
         (
           resource.data.active == true &&
           resource.data.expiresAt > request.time &&
-          ('audienceUids' in resource.data && request.auth.uid in resource.data.audienceUids)
+          (
+            ('audienceUids' in resource.data && request.auth.uid in resource.data.audienceUids) ||
+            (
+              resource.data.get('privacyMode', 'CONTACTS') == 'EVERYONE' &&
+              resource.data.get('archived', false) == false &&
+              !(request.auth.uid in resource.data.get('excludedViewerIds', []))
+            )
+          )
         )
       );
 

@@ -14,6 +14,7 @@ import androidx.core.app.Person
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.core.i18n.AppLocaleHelper
 import com.example.data.model.NotificationTonePreset
 
 /**
@@ -125,34 +126,75 @@ object WesalNotificationHelper {
     @Volatile
     var activeChatId: String? = null
 
+    fun isVideoCallPayload(data: Map<String, String>): Boolean {
+        if (data["isVideo"]?.equals("true", ignoreCase = true) == true) return true
+        return data["callType"]?.equals("VIDEO", ignoreCase = true) == true
+    }
+
+    fun formatStructuredMessageBody(
+        context: Context,
+        messageType: String,
+        rawBody: String,
+        fileName: String? = null,
+        pollQuestion: String? = null,
+        locationLabel: String? = null,
+    ): String {
+        val localized = AppLocaleHelper.localizedContext(context)
+        val trimmed = rawBody.trim()
+        if (trimmed.isNotEmpty()) return trimmed
+        return when (messageType.trim().uppercase()) {
+            "AUDIO" -> localized.getString(R.string.notif_attachment_audio)
+            "IMAGE" -> localized.getString(R.string.notif_attachment_image)
+            "VIDEO" -> localized.getString(R.string.notif_attachment_video)
+            "FILE" -> {
+                val name = fileName?.trim().orEmpty()
+                if (name.isNotEmpty()) localized.getString(R.string.notif_attachment_file, name)
+                else localized.getString(R.string.notif_attachment_file_generic)
+            }
+            "POLL" -> {
+                val q = pollQuestion?.trim().orEmpty()
+                if (q.isNotEmpty()) localized.getString(R.string.notif_attachment_poll, q)
+                else localized.getString(R.string.notif_attachment_poll_generic)
+            }
+            "LOCATION" -> {
+                val label = locationLabel?.trim().orEmpty()
+                if (label.isNotEmpty()) localized.getString(R.string.notif_attachment_location, label)
+                else localized.getString(R.string.notif_attachment_location_generic)
+            }
+            "CONTACT_REQUEST" -> localized.getString(R.string.notif_contact_request)
+            else -> localized.getString(R.string.notif_new_message_body)
+        }
+    }
+
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val localized = AppLocaleHelper.localizedContext(context)
 
         val messagesChannel = NotificationChannel(
             CHANNEL_MESSAGES,
-            "الرسائل والتحديثات",
+            localized.getString(R.string.notif_channel_messages_name),
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
-            description = "تنبيهات الرسائل الواردة وردود المجموعات"
+            description = localized.getString(R.string.notif_channel_messages_desc)
             enableVibration(true)
         }
 
         val callsChannel = NotificationChannel(
             CHANNEL_CALLS,
-            "المكالمات الواردة",
+            localized.getString(R.string.notif_channel_calls_name),
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
-            description = "تنبيهات المكالمات الصوتية والمرئية"
+            description = localized.getString(R.string.notif_channel_calls_desc)
             enableVibration(true)
         }
 
         val voiceChannel = NotificationChannel(
             CHANNEL_VOICE_PLAYBACK,
-            "تشغيل الرسائل الصوتية",
+            localized.getString(R.string.notif_channel_voice_name),
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "عناصر التحكم في تشغيل الرسائل الصوتية بالخلفية"
+            description = localized.getString(R.string.notif_channel_voice_desc)
             setSound(null, null)
             enableVibration(false)
         }
@@ -198,10 +240,14 @@ object WesalNotificationHelper {
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        val localized = AppLocaleHelper.localizedContext(context)
         val publicNotification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
             .setSmallIcon(R.drawable.ic_notification_wesal)
-            .setContentTitle("وصال")
-            .setContentText(if (isGroup) "رسالة جديدة في مجموعة" else "رسالة جديدة")
+            .setContentTitle(localized.getString(R.string.app_name))
+            .setContentText(
+                if (isGroup) localized.getString(R.string.notif_new_group_message)
+                else localized.getString(R.string.notif_new_message)
+            )
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .build()
         val builder = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
@@ -246,7 +292,8 @@ object WesalNotificationHelper {
         if (callId.isBlank() || !hasNotificationPermission(context)) return
         ensureChannels(context)
         val notifId = callNotificationId(callId)
-        val displayCaller = callerName.ifBlank { "مستخدم وصال" }
+        val localized = AppLocaleHelper.localizedContext(context)
+        val displayCaller = callerName.ifBlank { localized.getString(R.string.notif_default_user) }
 
         val contentIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -295,7 +342,11 @@ object WesalNotificationHelper {
             .setImportant(true)
             .build()
 
-        val subtitle = if (isVideo) "مكالمة فيديو واردة عبر وصال" else "مكالمة صوتية واردة عبر وصال"
+        val subtitle = if (isVideo) {
+            localized.getString(R.string.notif_incoming_video_call)
+        } else {
+            localized.getString(R.string.notif_incoming_voice_call)
+        }
         val builder = NotificationCompat.Builder(context, CHANNEL_CALLS)
             .setSmallIcon(R.drawable.ic_notification_wesal)
             .setContentTitle(displayCaller)
@@ -369,15 +420,17 @@ object WesalNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val statusText = buildString {
-            append(if (isPlaying) "قيد التشغيل" else "متوقف مؤقتاً")
-            append(" • السرعة ")
-            append(speedLabel)
-        }
+        val localized = AppLocaleHelper.localizedContext(context)
+        val statusText = localized.getString(
+            R.string.notif_voice_speed,
+            if (isPlaying) localized.getString(R.string.notif_voice_playing)
+            else localized.getString(R.string.notif_voice_paused),
+            speedLabel,
+        )
 
         val notification = NotificationCompat.Builder(context, CHANNEL_VOICE_PLAYBACK)
             .setSmallIcon(R.drawable.ic_notification_wesal)
-            .setContentTitle(title.ifBlank { "رسالة صوتية" })
+            .setContentTitle(title.ifBlank { localized.getString(R.string.notif_voice_title_default) })
             .setContentText(statusText)
             .setOngoing(isPlaying)
             .setOnlyAlertOnce(true)
@@ -386,12 +439,13 @@ object WesalNotificationHelper {
             .setContentIntent(openPending)
             .addAction(
                 if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
-                if (isPlaying) "إيقاف مؤقت" else "متابعة",
+                if (isPlaying) localized.getString(R.string.notif_action_pause)
+                else localized.getString(R.string.notif_action_resume),
                 togglePending,
             )
             .addAction(
                 android.R.drawable.ic_menu_close_clear_cancel,
-                "إغلاق",
+                localized.getString(R.string.notif_action_close),
                 stopPending,
             )
             .build()
@@ -432,7 +486,8 @@ object WesalNotificationHelper {
         if (callId.isBlank() || !hasNotificationPermission(context)) return
         ensureChannels(context)
         val notifId = missedCallNotificationId(callId)
-        val displayCaller = callerName.ifBlank { "مستخدم وصال" }
+        val localized = AppLocaleHelper.localizedContext(context)
+        val displayCaller = callerName.ifBlank { localized.getString(R.string.notif_default_user) }
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_CALL_ID, callId)
@@ -447,11 +502,15 @@ object WesalNotificationHelper {
         )
         val publicNotification = NotificationCompat.Builder(context, CHANNEL_CALLS)
             .setSmallIcon(R.drawable.ic_notification_wesal)
-            .setContentTitle("وصال")
-            .setContentText("مكالمة فائتة")
+            .setContentTitle(localized.getString(R.string.app_name))
+            .setContentText(localized.getString(R.string.notif_missed_call_public))
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .build()
-        val subtitle = if (isVideo) "مكالمة فيديو فائتة" else "مكالمة صوتية فائتة"
+        val subtitle = if (isVideo) {
+            localized.getString(R.string.notif_missed_video_call)
+        } else {
+            localized.getString(R.string.notif_missed_voice_call)
+        }
         val notification = NotificationCompat.Builder(context, CHANNEL_CALLS)
             .setSmallIcon(R.drawable.ic_notification_wesal)
             .setContentTitle(displayCaller)

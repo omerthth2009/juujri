@@ -207,7 +207,7 @@ class SettingsViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), WesalThemeMode.AUTO)
 
     val appLanguage: StateFlow<AppLanguage> = themePreferencesRepository.appLanguageFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AppLanguage.ARABIC)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AppLanguage.ENGLISH)
 
     val aiFeaturesOptIn: StateFlow<Boolean> = themePreferencesRepository.aiFeaturesOptInFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), false)

@@ -1,6 +1,8 @@
 package com.example.data.notifications
 
 import android.content.Context
+import com.example.R
+import com.example.core.i18n.AppLocaleHelper
 import com.example.data.model.CallRecord
 import com.example.data.model.CallType
 import com.example.data.model.Chat
@@ -141,10 +143,11 @@ class WesalNotificationCoordinator {
                 lastNotifiedChatMillis[chat.id] = ts
                 // Avoid duplicate notification if FCM just displayed an alert for this chat
                 if (!WesalNotificationHelper.wasFcmChatAlertRecentlyShown(chat.id)) {
+                    val localized = AppLocaleHelper.localizedContext(context)
                     WesalNotificationHelper.showMessageNotification(
                         context = context,
                         title = chat.displayTitle(currentUserId, directoryMap),
-                        body = chat.lastMessageText.ifBlank { "رسالة جديدة" },
+                        body = chat.lastMessageText.ifBlank { localized.getString(R.string.notif_new_message) },
                         chatId = chat.id,
                         messageId = "chat_${chat.id}_$ts",
                         tonePreset = notificationTone,

@@ -1181,7 +1181,7 @@ class WesalUiRobolectricTest {
 
         composeRule.onNodeWithTag("chat_screen_title").assertIsDisplayed()
         composeRule.onNodeWithText("ليلى أحمد").assertIsDisplayed()
-        composeRule.onNodeWithText("متصل الآن").assertIsDisplayed()
+        composeRule.onNodeWithText("Online now").assertIsDisplayed()
         composeRule.onNodeWithTag("chat_screen_message_m1").assertIsDisplayed()
         composeRule.onNodeWithText("أهلاً بك في وصال!").assertIsDisplayed()
         composeRule.onNodeWithTag("chat_screen_time_m1").assertIsDisplayed()

@@ -38,8 +38,8 @@ enum class AppLanguage(val tag: String, val nativeLabel: String, val isRtl: Bool
 
     companion object {
         fun fromRaw(raw: String?): AppLanguage = when (raw?.trim()?.lowercase()) {
-            "en", "english" -> ENGLISH
-            else -> ARABIC
+            "ar", "arabic" -> ARABIC
+            else -> ENGLISH
         }
     }
 }
@@ -50,7 +50,7 @@ data class ThemeAppearancePrefs(
     val bubbleStyle: BubbleStylePreset = BubbleStylePreset.GLASS_PILL,
     val fontScale: Float = 1f,
     val themeMode: WesalThemeMode = WesalThemeMode.AUTO,
-    val appLanguage: AppLanguage = AppLanguage.ARABIC,
+    val appLanguage: AppLanguage = AppLanguage.ENGLISH,
 )
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "wesal_prefs")

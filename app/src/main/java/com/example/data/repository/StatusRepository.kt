@@ -31,7 +31,10 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
@@ -56,6 +59,8 @@ open class StatusRepository(
     @Volatile
     private var cachedSessionUid: String? = null
     private val sharedActiveStatusesFlows = BoundedLruCache<String, SharedFlow<Result<List<StatusItem>>>>(maxEntries = 8)
+    private val _lastAudiencePermissionDenied = MutableStateFlow(false)
+    val lastAudiencePermissionDenied: StateFlow<Boolean> = _lastAudiencePermissionDenied.asStateFlow()
 
     private fun ensureCacheScopeForUid(uid: String) {
         if (uid.isBlank()) return
@@ -71,6 +76,7 @@ open class StatusRepository(
 
     fun clearSessionCaches() {
         cachedSessionUid = null
+        _lastAudiencePermissionDenied.value = false
         sharedActiveStatusesFlows.clear()
         repoCacheScope.coroutineContext.cancelChildren()
     }
@@ -124,6 +130,7 @@ open class StatusRepository(
                         .whereArrayContains("audienceUids", uid)
                         .whereGreaterThan("expiresAt", Timestamp(Date(queryCutoffMs)))
                         .observeSnapshotsOnBackground { snapshot ->
+                            _lastAudiencePermissionDenied.value = false
                             recordServerTimestampsFromSnapshot(snapshot.documents, snapshot.metadata.isFromCache)
                             snapshot.toObjects(
                                 StatusItem::class.java,
@@ -134,12 +141,45 @@ open class StatusRepository(
             }.catch { error ->
                 if (isPermissionDeniedFirestoreError(error)) {
                     // C-04: Do NOT mutate server clock offset on PERMISSION_DENIED.
-                    // Surface the permission rejection diagnostically and fall back to own active statuses.
+                    // Surface the permission rejection diagnostically and visibly to UI.
+                    _lastAudiencePermissionDenied.value = true
                     Log.w("StatusRepository", "Audience status listener rejected with PERMISSION_DENIED; falling back to own active statuses")
                     WesalCrashlytics.logWarning(
                         domain = ErrorDomain.FIRESTORE,
                         stage = "statuses_audience_permission_denied",
                         message = "Statuses audience query denied; falling back to author-owned statuses",
+                        throwable = error,
+                    )
+                    emit(emptyList())
+                } else {
+                    throw error
+                }
+            }
+
+            val publicEveryoneFlow = flow {
+                val queryCutoffMs = estimatedServerNowMs()
+                emitAll(
+                    db.collection("statuses")
+                        .whereEqualTo("active", true)
+                        .whereEqualTo("privacyMode", StoryPrivacy.EVERYONE.name)
+                        .whereGreaterThan("expiresAt", Timestamp(Date(queryCutoffMs)))
+                        .observeSnapshotsOnBackground { snapshot ->
+                            recordServerTimestampsFromSnapshot(snapshot.documents, snapshot.metadata.isFromCache)
+                            snapshot.toObjects(
+                                StatusItem::class.java,
+                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                            )
+                        }
+                )
+            }.catch { error ->
+                if (isPermissionDeniedFirestoreError(error)) {
+                    // Deployed Firestore rules may not yet allow non-audience EVERYONE list queries.
+                    // Degrade gracefully without crashing while logging warning diagnostics.
+                    Log.w("StatusRepository", "Public EVERYONE status listener rejected with PERMISSION_DENIED")
+                    WesalCrashlytics.logWarning(
+                        domain = ErrorDomain.FIRESTORE,
+                        stage = "statuses_everyone_permission_denied",
+                        message = "Public EVERYONE statuses query denied by Firestore rules",
                         throwable = error,
                     )
                     emit(emptyList())
@@ -159,19 +199,23 @@ open class StatusRepository(
                     )
                 }
 
-            combine(audienceFlow, ownActiveFlow) { audienceItems, ownItems ->
+            combine(audienceFlow, publicEveryoneFlow, ownActiveFlow) { audienceItems, everyoneItems, ownItems ->
                 val now = Timestamp(Date(estimatedServerNowMs()))
                 val merged = LinkedHashMap<String, StatusItem>()
-                (audienceItems + ownItems).forEach { item ->
+                (audienceItems + everyoneItems + ownItems).forEach { item ->
                     if (item.id.isNotBlank()) {
                         merged[item.id] = item
                     }
                 }
                 merged.values
                     .filter { item ->
+                        val isOwn = item.authorId == uid
+                        val isPublicAllowed = item.resolvedPrivacy() == StoryPrivacy.EVERYONE &&
+                            uid !in item.excludedViewerIds
+                        val isAudienceAllowed = uid in item.audienceUids && uid !in item.excludedViewerIds
                         !item.archived &&
                             (item.expiresAt == null || item.expiresAt > now) &&
-                            (item.authorId == uid || (uid in item.audienceUids && uid !in item.excludedViewerIds))
+                            (isOwn || isPublicAllowed || isAudienceAllowed)
                     }
                     .sortedBy { it.createdAt ?: Timestamp(0, 0) }
             }.catch { error ->
@@ -274,7 +318,7 @@ open class StatusRepository(
                 "privacyMode" to privacyMode.name,
                 "audienceUids" to audienceUids,
                 "allowedViewerIds" to allowedViewerIds.distinct().take(200),
-                "excludedViewerIds" to excludedViewerIds.distinct().take(200),
+                "excludedViewerIds" to computeExcludedViewerIds(privacyMode, blockedIds, excludedViewerIds),
                 "reactions" to emptyMap<String, String>(),
                 "viewerIds" to listOf(uid),
                 "active" to true,
@@ -348,7 +392,7 @@ open class StatusRepository(
                 "privacyMode" to privacyMode.name,
                 "audienceUids" to audienceUids,
                 "allowedViewerIds" to allowedViewerIds.distinct().take(200),
-                "excludedViewerIds" to excludedViewerIds.distinct().take(200),
+                "excludedViewerIds" to computeExcludedViewerIds(privacyMode, blockedIds, excludedViewerIds),
                 "reactions" to emptyMap<String, String>(),
                 "viewerIds" to listOf(uid),
                 "active" to true,
@@ -411,7 +455,7 @@ open class StatusRepository(
                 "privacyMode" to privacyMode.name,
                 "audienceUids" to audienceUids,
                 "allowedViewerIds" to allowedViewerIds.distinct().take(200),
-                "excludedViewerIds" to excludedViewerIds.distinct().take(200),
+                "excludedViewerIds" to computeExcludedViewerIds(privacyMode, blockedIds, excludedViewerIds),
                 "reactions" to emptyMap<String, String>(),
                 "viewerIds" to listOf(uid),
                 "active" to true,
@@ -491,7 +535,7 @@ open class StatusRepository(
                     "privacyMode" to privacyMode.name,
                     "audienceUids" to audienceUids,
                     "allowedViewerIds" to allowedViewerIds.distinct().take(200),
-                    "excludedViewerIds" to excludedViewerIds.distinct().take(200),
+                    "excludedViewerIds" to computeExcludedViewerIds(privacyMode, blockedIds, excludedViewerIds),
                     "archived" to archived,
                     "active" to !archived,
                     "editedAt" to FieldValue.serverTimestamp(),
@@ -530,8 +574,12 @@ open class StatusRepository(
                     allowedViewerIds = item.allowedViewerIds,
                     excludedViewerIds = item.excludedViewerIds,
                 )
-                if (nextAudience != item.audienceUids) {
-                    batch.update(snap.reference, "audienceUids", nextAudience)
+                val nextExcluded = computeExcludedViewerIds(item.resolvedPrivacy(), blockedIds, item.excludedViewerIds)
+                if (nextAudience != item.audienceUids || nextExcluded != item.excludedViewerIds) {
+                    val updates = mutableMapOf<String, Any>()
+                    if (nextAudience != item.audienceUids) updates["audienceUids"] = nextAudience
+                    if (nextExcluded != item.excludedViewerIds) updates["excludedViewerIds"] = nextExcluded
+                    batch.update(snap.reference, updates)
                     updatedAny = true
                 }
             }
@@ -598,6 +646,19 @@ open class StatusRepository(
     companion object {
         private const val MAX_CLOCK_OFFSET_MS = 24L * 60L * 60L * 1000L
 
+        fun computeExcludedViewerIds(
+            privacyMode: StoryPrivacy,
+            blockedIds: Set<String>,
+            excludedViewerIds: List<String>,
+        ): List<String> {
+            val base = if (privacyMode == StoryPrivacy.EVERYONE) {
+                blockedIds + excludedViewerIds.toSet()
+            } else {
+                excludedViewerIds.toSet()
+            }
+            return base.filter { it.isNotBlank() }.distinct().take(200)
+        }
+
         fun computeAudienceUids(
             authorUid: String,
             privacyMode: StoryPrivacy,
@@ -608,7 +669,7 @@ open class StatusRepository(
         ): List<String> {
             val excluded = excludedViewerIds.toSet() + blockedIds
             val permitted = when (privacyMode) {
-                StoryPrivacy.EVERYONE -> contactIds - blockedIds
+                StoryPrivacy.EVERYONE -> contactIds - excluded
                 StoryPrivacy.CONTACTS -> contactIds - excluded
                 StoryPrivacy.EXCLUDE -> contactIds - excluded
                 StoryPrivacy.CUSTOM -> allowedViewerIds.toSet() - blockedIds

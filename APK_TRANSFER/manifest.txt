@@ -1,9 +1,32 @@
 Original filename: Wesal.apk
+Source APK: app/build/outputs/apk/debug/app-debug.apk
 Package ID: com.wesal.messaging.wesalff549
 Version: 1.0 (versionCode 1)
-Original byte size: 53789106
-Original SHA-256: b94a55f1ae4615a716bd031b20cc04d3e2f85dd51b2581890645b555d2e1791d
+Generated (UTC): 2026-12-24T19:48:08Z
+Original byte size: 53845170
+Original SHA-256: 9baf07ffb977a0457e20c838a6fc2c8e1eb7dd3f7a09e07a644c1b83bb591cd3
 Encoding format: Standard Base64 (RFC 4648, no line breaks)
+Total Base64 bytes: 71793560
 Number of parts: 18
 Reconstruction order: part_001.txt, part_002.txt, part_003.txt, part_004.txt, part_005.txt, part_006.txt, part_007.txt, part_008.txt, part_009.txt, part_010.txt, part_011.txt, part_012.txt, part_013.txt, part_014.txt, part_015.txt, part_016.txt, part_017.txt, part_018.txt
 Offline browser reconstructor: rebuild.html
+
+Part details (filename | base64Bytes | decodedBytes | sha256):
+part_001.txt | 4000000 | 3000000 | 00fce887f2adad601507a579988ea47205f63c697cdb4b85cdeecc69588cc8fe
+part_002.txt | 4000000 | 3000000 | 765658dfde891f6be1c4bb9bd4f7c4803e6db325c6d8350178269e52630db90b
+part_003.txt | 4000000 | 3000000 | 737d91b627b132e8766fa5d158aeb4098d448abb775bf49bb7a9668d1dab4c8b
+part_004.txt | 4000000 | 3000000 | d0a59b24ef370a70782ad78e3b10d64f668562070a6a0768e971fc6be7fb3655
+part_005.txt | 4000000 | 3000000 | eef0bde0c63a19ac25830bca9a0344b0de1750e7fd815d459c3134211c2d5272
+part_006.txt | 4000000 | 3000000 | 3026bf397f82a91c3962e135ff7fbd6c6741940ae1060054f8c42e77ce9ffb38
+part_007.txt | 4000000 | 3000000 | fce958512cd32105251085e7431f684c334cbdb7d1e2c12b5a52151f050796bb
+part_008.txt | 4000000 | 3000000 | d8dc52dbb632a47622a96754ffb4b729f4eca38472635e8e00c521fda16fb85a
+part_009.txt | 4000000 | 3000000 | 2326b1fb17620c9dd367f212891249596c35ae17217170fad050fca14839b37a
+part_010.txt | 4000000 | 3000000 | 8e2db9b6fcc217ccee8bf200bf0ee3efe0c36b47977dc13f74a7a49939a4ea62
+part_011.txt | 4000000 | 3000000 | 1cba08c75013c4448792ef7c541af8598d0afcd4a789f7956ce9e868a6c21302
+part_012.txt | 4000000 | 3000000 | 88838c25a8d1074866adc540a72820226b0786c673918a89408f8a59fbc0cc08
+part_013.txt | 4000000 | 3000000 | 082972570dbadc620710aa2d04725c5ddc563d758d15c0e54210820c557947be
+part_014.txt | 4000000 | 3000000 | 7e354a3b09491dee4db5c18944e27b2744d11bf9da2d637a02a1a6ad0b33972d
+part_015.txt | 4000000 | 3000000 | d16e9fcf0a1e573a4fbae4e2447fad292e746e8b54fcb7add00834eb25237b4b
+part_016.txt | 4000000 | 3000000 | 2d836caa5bb3d63295d39b3cfe1b90d2b877a01b4f15e022e26389b53b55fff4
+part_017.txt | 4000000 | 3000000 | 62d22a8de7a70211ca75b27a1bf57c4370caa0797bf91d94412d6abafa2999ab
+part_018.txt | 3793560 | 2845170 | 73f2a3ab0243c72880c90ef3daf18a15c17ce95d5cb4819eb187c7c119eb9bb5

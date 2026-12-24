@@ -1,5 +1,8 @@
 package com.example.data.network
 
+import android.content.Context
+import com.example.R
+import com.example.core.i18n.AppLocaleHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import okhttp3.ConnectionPool
@@ -158,6 +161,28 @@ object WesalHttpClients {
 
     fun isRetryableFailure(throwable: Throwable?, httpCode: Int? = null): Boolean =
         classifyNetworkError(throwable, httpCode).retryable
+
+    fun formatLocalizedNetworkError(context: Context, kind: NetworkErrorKind): String {
+        val localized = AppLocaleHelper.localizedContext(context)
+        val resId = when (kind) {
+            NetworkErrorKind.OFFLINE -> R.string.err_network_offline
+            NetworkErrorKind.DNS -> R.string.err_network_dns
+            NetworkErrorKind.TIMEOUT -> R.string.err_network_timeout
+            NetworkErrorKind.AUTH -> R.string.err_network_auth
+            NetworkErrorKind.RATE_LIMIT -> R.string.err_network_rate_limit
+            NetworkErrorKind.SERVER -> R.string.err_network_server
+            NetworkErrorKind.SSL_TLS -> R.string.err_network_ssl
+            NetworkErrorKind.CLIENT -> R.string.err_network_client
+            NetworkErrorKind.CANCELLED, NetworkErrorKind.UNKNOWN -> R.string.err_network_unknown
+        }
+        return localized.getString(resId)
+    }
+
+    fun formatLocalizedNetworkError(
+        context: Context,
+        throwable: Throwable?,
+        httpCode: Int? = null,
+    ): String = formatLocalizedNetworkError(context, classifyNetworkError(throwable, httpCode))
 
     /**
      * Computes bounded exponential backoff with optional jitter.

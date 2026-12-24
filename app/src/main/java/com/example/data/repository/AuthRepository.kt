@@ -326,10 +326,14 @@ open class AuthRepository(
         tokenOverride: String? = null,
         expectedUid: String? = null,
         propagateFailures: Boolean = false,
+        sessionId: String? = null,
+        languageTag: String? = null,
     ): Result<Unit> = profileUsernameDelegate.syncFcmToken(
         tokenOverride = tokenOverride,
         expectedUid = expectedUid,
         propagateFailures = propagateFailures,
+        sessionId = sessionId,
+        languageTag = languageTag,
     )
 
     suspend fun updatePresenceStatus(status: PresenceStatus, customText: String): Result<Unit> =
@@ -874,12 +878,41 @@ open class AuthRepository(
             }
         }
 
-    suspend fun prepareRemoteSignOut(uid: String) {
+    suspend fun prepareRemoteSignOut(
+        uid: String,
+        sessionId: String? = null,
+        deviceToken: String? = null,
+    ) {
         withContext(NonCancellable) {
             if (uid.isNotBlank()) {
+                val cleanSessionId = sessionId?.trim()?.takeIf { it.isNotEmpty() }
+                if (cleanSessionId != null) {
+                    runCatching {
+                        withTimeoutOrNull(1_500L) {
+                            db.collection("users").document(uid)
+                                .collection("sessions").document(cleanSessionId)
+                                .update(
+                                    mapOf(
+                                        "fcmToken" to FieldValue.delete(),
+                                        "currentSession" to false,
+                                        "lastActiveAt" to FieldValue.serverTimestamp(),
+                                    )
+                                ).await()
+                        }
+                    }
+                }
+                // Only clear legacy single-field users/{uid}.fcmToken if no session is tracked or it matches this device.
                 runCatching {
                     withTimeoutOrNull(1_500L) {
-                        db.collection("users").document(uid).update("fcmToken", FieldValue.delete()).await()
+                        val userRef = db.collection("users").document(uid)
+                        if (deviceToken.isNullOrBlank()) {
+                            userRef.update("fcmToken", FieldValue.delete()).await()
+                        } else {
+                            val snap = userRef.get().await()
+                            if (snap.getString("fcmToken") == deviceToken) {
+                                userRef.update("fcmToken", FieldValue.delete()).await()
+                            }
+                        }
                     }
                 }
             }
@@ -897,7 +930,15 @@ open class AuthRepository(
         withContext(NonCancellable) {
             val uid = auth.currentUser?.uid
             if (!uid.isNullOrBlank()) {
-                prepareRemoteSignOut(uid)
+                val sessionId = runCatching {
+                    themePreferencesRepository?.getOrCreateDeviceSessionId(uid)
+                }.getOrNull()
+                val deviceToken = runCatching {
+                    withTimeoutOrNull(1_000L) {
+                        com.google.firebase.messaging.FirebaseMessaging.getInstance().token.await()
+                    }
+                }.getOrNull()
+                prepareRemoteSignOut(uid, sessionId = sessionId, deviceToken = deviceToken)
             }
             runCatching { themePreferencesRepository?.setAutoSignInSuppressed(true) }
             runCatching { themePreferencesRepository?.setGuestModeActive(false) }

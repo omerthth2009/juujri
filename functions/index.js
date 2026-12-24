@@ -19,22 +19,112 @@ const DATABASE_ID =
   process.env.WESAL_FIRESTORE_DB || "(default)";
 const db = getFirestore(DATABASE_ID);
 
-async function dispatchFcmPush(uid, userData, payload) {
-  const token = userData && typeof userData.fcmToken === "string" ? userData.fcmToken.trim() : "";
-  if (!token) return;
-  const rawData = payload.data || {};
-  const stringData = {};
-  for (const [k, v] of Object.entries(rawData)) {
-    if (v !== undefined && v !== null) {
-      stringData[k] = String(v);
-    }
-  }
-  stringData.title = String(payload.title || "وصال");
-  stringData.body = String(payload.body || "");
-  stringData.channelId = String(payload.channelId || "wesal_messages");
-  stringData.visibility = String(payload.visibility || "PRIVATE");
-  stringData.sentAtMs = String(Date.now());
+function normalizeLang(raw) {
+  return typeof raw === "string" && raw.trim().toLowerCase().startsWith("ar")
+    ? "ar"
+    : "en";
+}
 
+function localizedStrings(lang) {
+  if (lang === "ar") {
+    return {
+      appName: "وصال",
+      defaultUser: "مستخدم وصال",
+      newMessage: "رسالة جديدة على وصال",
+      attachmentGeneric: "مرفق جديد",
+      audio: "رسالة صوتية",
+      image: "صورة",
+      video: "فيديو",
+      file: (name) => (name ? `ملف: ${name}` : "ملف"),
+      poll: (q) => (q ? `استطلاع: ${q}` : "استطلاع"),
+      location: (label) => (label ? `موقع: ${label}` : "موقع مشارَك"),
+      incomingVoiceCall: "مكالمة صوتية واردة",
+      incomingVideoCall: "مكالمة فيديو واردة",
+      incomingGroupVoiceCall: "مكالمة صوتية جماعية واردة",
+      incomingGroupVideoCall: "مكالمة فيديو جماعية واردة",
+      contactRequest: "أرسل لك طلب إضافة إلى جهات الاتصال",
+    };
+  }
+  return {
+    appName: "Wesal",
+    defaultUser: "Wesal user",
+    newMessage: "New message on Wesal",
+    attachmentGeneric: "New attachment",
+    audio: "Voice message",
+    image: "Photo",
+    video: "Video",
+    file: (name) => (name ? `File: ${name}` : "File"),
+    poll: (q) => (q ? `Poll: ${q}` : "Poll"),
+    location: (label) => (label ? `Location: ${label}` : "Shared location"),
+    incomingVoiceCall: "Incoming voice call",
+    incomingVideoCall: "Incoming video call",
+    incomingGroupVoiceCall: "Incoming group voice call",
+    incomingGroupVideoCall: "Incoming group video call",
+    contactRequest: "Sent you a contact request",
+  };
+}
+
+function resolveMessageFallbackBody(message, lang) {
+  const s = localizedStrings(lang);
+  if (message.type === "AUDIO") return s.audio;
+  if (message.type === "IMAGE") return s.image;
+  if (message.type === "VIDEO") return s.video;
+  if (message.type === "FILE") return s.file(message.fileName);
+  if (message.type === "POLL") return s.poll(message.pollQuestion);
+  if (message.type === "LOCATION") return s.location(message.locationLabel);
+  return s.attachmentGeneric;
+}
+
+async function collectActiveDeviceTargets(uid, userData) {
+  const seenTokens = new Set();
+  const targets = [];
+
+  try {
+    const sessionsSnap = await db
+      .collection("users")
+      .doc(uid)
+      .collection("sessions")
+      .get();
+    for (const doc of sessionsSnap.docs) {
+      const sData = doc.data() || {};
+      if (sData.revoked === true) continue;
+      const token =
+        typeof sData.fcmToken === "string" ? sData.fcmToken.trim() : "";
+      if (!token || seenTokens.has(token)) continue;
+      seenTokens.add(token);
+      targets.push({
+        token,
+        lang: normalizeLang(sData.language),
+        sessionRef: doc.ref,
+        isLegacy: false,
+      });
+    }
+  } catch (_) {
+    // Gracefully fall back to legacy single-token field.
+  }
+
+  const legacyToken =
+    userData && typeof userData.fcmToken === "string"
+      ? userData.fcmToken.trim()
+      : "";
+  if (legacyToken && !seenTokens.has(legacyToken)) {
+    seenTokens.add(legacyToken);
+    targets.push({
+      token: legacyToken,
+      lang: normalizeLang(userData && userData.language),
+      sessionRef: null,
+      isLegacy: true,
+    });
+  }
+
+  return targets;
+}
+
+async function dispatchFcmPush(uid, userData, payload) {
+  const targets = await collectActiveDeviceTargets(uid, userData);
+  if (targets.length === 0) return;
+
+  const rawData = payload.data || {};
   const androidConfig = {
     priority: "high",
   };
@@ -42,30 +132,69 @@ async function dispatchFcmPush(uid, userData, payload) {
     androidConfig.ttl = payload.ttlMs;
   }
 
-  try {
-    // Data-only FCM message guarantees WesalMessagingService handles recipientUid isolation,
-    // lock-screen visibility, CallStyle UI, and messageId deduplication without OS duplicates.
-    await admin.messaging().send({
-      token,
-      data: stringData,
-      android: androidConfig,
-    });
-  } catch (err) {
-    const code = err && err.code ? String(err.code) : "";
-    if (
-      code === "messaging/registration-token-not-registered" ||
-      code === "messaging/invalid-registration-token"
-    ) {
-      await db
-        .collection("users")
-        .doc(uid)
-        .update({
-          fcmToken: admin.firestore.FieldValue.delete(),
-          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-        })
-        .catch(() => {});
-    }
-  }
+  const sentAtMs = String(Date.now());
+  await Promise.all(
+    targets.map(async (target) => {
+      const s = localizedStrings(target.lang);
+      const stringData = {};
+      for (const [k, v] of Object.entries(rawData)) {
+        if (v !== undefined && v !== null) {
+          stringData[k] = String(v);
+        }
+      }
+      const resolvedTitle =
+        typeof payload.titleForLang === "function"
+          ? payload.titleForLang(target.lang)
+          : payload.title || s.appName;
+      const resolvedBody =
+        typeof payload.bodyForLang === "function"
+          ? payload.bodyForLang(target.lang)
+          : payload.body || "";
+
+      stringData.title = String(resolvedTitle);
+      stringData.body = String(resolvedBody);
+      stringData.channelId = String(payload.channelId || "wesal_messages");
+      stringData.visibility = String(payload.visibility || "PRIVATE");
+      stringData.sentAtMs = sentAtMs;
+
+      try {
+        // Data-only FCM message guarantees WesalMessagingService handles recipientUid isolation,
+        // lock-screen visibility, CallStyle UI, localization, and messageId deduplication without OS duplicates.
+        await admin.messaging().send({
+          token: target.token,
+          data: stringData,
+          android: androidConfig,
+        });
+      } catch (err) {
+        const code = err && err.code ? String(err.code) : "";
+        if (
+          code === "messaging/registration-token-not-registered" ||
+          code === "messaging/invalid-registration-token"
+        ) {
+          if (target.sessionRef) {
+            await target.sessionRef
+              .update({ fcmToken: admin.firestore.FieldValue.delete() })
+              .catch(() => {});
+          }
+          // Only delete legacy users/{uid}.fcmToken when it matches the failing token.
+          if (
+            userData &&
+            typeof userData.fcmToken === "string" &&
+            userData.fcmToken.trim() === target.token
+          ) {
+            await db
+              .collection("users")
+              .doc(uid)
+              .update({
+                fcmToken: admin.firestore.FieldValue.delete(),
+                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+              })
+              .catch(() => {});
+          }
+        }
+      }
+    })
+  );
 }
 
 exports.notifyOnNewMessage = onDocumentCreated(
@@ -87,17 +216,13 @@ exports.notifyOnNewMessage = onDocumentCreated(
     );
     if (recipients.length === 0) return;
 
-    const title = String(
-      (chat && chat.title) || message.senderName || "رسالة جديدة على وصال"
+    const enStrings = localizedStrings("en");
+    const defaultTitle = String(
+      (chat && chat.title) || message.senderName || enStrings.newMessage
     ).slice(0, 80);
-    let fallbackBody = "مرفق جديد";
-    if (message.type === "AUDIO") fallbackBody = "🎤 رسالة صوتية";
-    else if (message.type === "IMAGE") fallbackBody = "📷 صورة";
-    else if (message.type === "VIDEO") fallbackBody = "🎬 فيديو";
-    else if (message.type === "FILE") fallbackBody = `📎 ${message.fileName || "ملف"}`;
-    else if (message.type === "POLL") fallbackBody = `📊 ${message.pollQuestion || "استطلاع"}`;
-    else if (message.type === "LOCATION") fallbackBody = `📍 ${message.locationLabel || "موقع مشارَك"}`;
-    const body = String(message.text || fallbackBody).slice(0, 240);
+    const defaultBody = String(
+      message.text || resolveMessageFallbackBody(message, "en")
+    ).slice(0, 240);
 
     await Promise.all(
       recipients.map(async (uid) => {
@@ -121,8 +246,8 @@ exports.notifyOnNewMessage = onDocumentCreated(
           .collection("notifications")
           .add({
             type: "MESSAGE",
-            title,
-            body,
+            title: defaultTitle,
+            body: defaultBody,
             chatId,
             messageId: event.params.messageId,
             peerId: message.senderId || "",
@@ -131,13 +256,27 @@ exports.notifyOnNewMessage = onDocumentCreated(
           });
 
         await dispatchFcmPush(uid, userData, {
-          title,
-          body,
+          titleForLang: (lang) =>
+            String(
+              (chat && chat.title) ||
+                message.senderName ||
+                localizedStrings(lang).newMessage
+            ).slice(0, 80),
+          bodyForLang: (lang) =>
+            String(
+              message.text || resolveMessageFallbackBody(message, lang)
+            ).slice(0, 240),
           channelId: "wesal_messages",
           visibility: "PRIVATE",
           data: {
             type: chat && chat.type === "GROUP" ? "GROUP_MESSAGE" : "MESSAGE",
+            messageType: String(message.type || "TEXT"),
             isGroup: String(Boolean(chat && chat.type === "GROUP")),
+            senderName: String(message.senderName || ""),
+            chatTitle: String((chat && chat.title) || ""),
+            fileName: String(message.fileName || ""),
+            pollQuestion: String(message.pollQuestion || ""),
+            locationLabel: String(message.locationLabel || ""),
             recipientUid: String(uid),
             chatId: String(chatId),
             messageId: String(event.params.messageId),
@@ -160,10 +299,19 @@ exports.notifyOnIncomingCall = onDocumentCreated(
     const call = snap.data();
     if (!call || call.status !== "RINGING") return;
 
-    const title = String(call.callerName || "مستخدم وصال").slice(0, 80);
-    const label = call.groupCall
-      ? (call.callType === "VIDEO" ? "مكالمة فيديو جماعية واردة" : "مكالمة صوتية جماعية واردة")
-      : (call.callType === "VIDEO" ? "مكالمة فيديو واردة" : "مكالمة صوتية واردة");
+    const callLabelForLang = (lang) => {
+      const s = localizedStrings(lang);
+      if (call.groupCall) {
+        return call.callType === "VIDEO"
+          ? s.incomingGroupVideoCall
+          : s.incomingGroupVoiceCall;
+      }
+      return call.callType === "VIDEO"
+        ? s.incomingVideoCall
+        : s.incomingVoiceCall;
+    };
+    const title = String(call.callerName || localizedStrings("en").defaultUser).slice(0, 80);
+    const label = callLabelForLang("en");
 
     if (call.groupCall) {
       const recipients = Array.from(
@@ -198,13 +346,15 @@ exports.notifyOnIncomingCall = onDocumentCreated(
             });
 
           await dispatchFcmPush(uid, userData, {
-            title,
-            body: label,
+            titleForLang: (lang) =>
+              String(call.callerName || localizedStrings(lang).defaultUser).slice(0, 80),
+            bodyForLang: callLabelForLang,
             channelId: "wesal_calls",
             visibility: "PUBLIC",
             ttlMs: 60000,
             data: {
               type: "CALL",
+              senderName: String(call.callerName || ""),
               recipientUid: String(uid),
               callId: String(event.params.callId),
               peerId: String(call.callerId || ""),
@@ -248,13 +398,15 @@ exports.notifyOnIncomingCall = onDocumentCreated(
       });
 
     await dispatchFcmPush(call.calleeId, callee, {
-      title,
-      body: label,
+      titleForLang: (lang) =>
+        String(call.callerName || localizedStrings(lang).defaultUser).slice(0, 80),
+      bodyForLang: callLabelForLang,
       channelId: "wesal_calls",
       visibility: "PUBLIC",
       ttlMs: 60000,
       data: {
         type: "CALL",
+        senderName: String(call.callerName || ""),
         recipientUid: String(call.calleeId),
         callId: String(event.params.callId),
         peerId: String(call.callerId || ""),
@@ -286,8 +438,8 @@ exports.notifyOnContactRequest = onDocumentCreated(
       return;
     }
 
-    const title = String(req.fromName || "مستخدم وصال").slice(0, 80);
-    const body = "أرسل لك طلب إضافة إلى جهات الاتصال";
+    const title = String(req.fromName || localizedStrings("en").defaultUser).slice(0, 80);
+    const body = localizedStrings("en").contactRequest;
     await db
       .collection("users")
       .doc(req.toUid)
@@ -302,11 +454,13 @@ exports.notifyOnContactRequest = onDocumentCreated(
       });
 
     await dispatchFcmPush(req.toUid, toData, {
-      title,
-      body,
+      titleForLang: (lang) =>
+        String(req.fromName || localizedStrings(lang).defaultUser).slice(0, 80),
+      bodyForLang: (lang) => localizedStrings(lang).contactRequest,
       channelId: "wesal_messages",
       data: {
         type: "CONTACT_REQUEST",
+        senderName: String(req.fromName || ""),
         recipientUid: String(req.toUid),
         peerId: String(req.fromUid || ""),
       },

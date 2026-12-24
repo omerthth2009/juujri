@@ -167,12 +167,18 @@ class FcmTokenSyncWorker(
                 if (Firebase.auth.currentUser?.uid != expectedUid) {
                     return Result.success()
                 }
+                val sessionId = runCatching {
+                    ThemePreferencesRepository(applicationContext).getOrCreateDeviceSessionId(expectedUid)
+                }.getOrNull()
+                val languageTag = com.example.core.i18n.AppLocaleHelper.readPersistedLanguage(applicationContext).tag
                 val syncResult = WesalAppContainer.getOrCreate(db, Firebase.auth)
                     .authRepository
                     .syncFcmToken(
                         tokenOverride = token,
                         expectedUid = expectedUid,
                         propagateFailures = true,
+                        sessionId = sessionId,
+                        languageTag = languageTag,
                     )
                 syncResult.fold(
                     onSuccess = {

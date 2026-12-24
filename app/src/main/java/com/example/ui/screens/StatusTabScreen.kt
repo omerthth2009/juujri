@@ -101,11 +101,11 @@ import com.example.ui.theme.WesalDimens
 import com.example.ui.theme.WesalThemeTokens
 import com.example.ui.viewmodel.StatusViewModel
 
-private enum class UpdatesFilter(val label: String) {
-    ALL("الكل"),
-    UNSEEN("غير مشاهدة"),
-    VIEWED("مشاهدة"),
-    MUTED("مكتومة"),
+private enum class UpdatesFilter(val labelResId: Int) {
+    ALL(R.string.filter_all),
+    UNSEEN(R.string.filter_unread),
+    VIEWED(R.string.status_viewed),
+    MUTED(R.string.status_muted),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -127,6 +127,7 @@ fun StatusTabScreen(
     val tokens = WesalThemeTokens.colors
 
     val statusesState by viewModel.statusesState.collectAsStateWithLifecycle()
+    val permissionNotice by viewModel.permissionNotice.collectAsStateWithLifecycle()
     val profile by viewModel.currentUserProfile.collectAsStateWithLifecycle()
     val directoryMap by viewModel.directoryMap.collectAsStateWithLifecycle()
 
@@ -160,20 +161,39 @@ fun StatusTabScreen(
         WesalSectionTopBar(
             title = stringResource(id = R.string.tab_status),
             overflowActions = listOf(
-                TopBarOverflowAction("إنشاء حالة نصية", Icons.Rounded.TextFields) {
+                TopBarOverflowAction(stringResource(id = R.string.status_create_text), Icons.Rounded.TextFields) {
                     showTextStatusComposer = true
                 },
-                TopBarOverflowAction("خصوصية الحالة", Icons.Rounded.Security, onClick = onOpenPrivacySecurity),
-                TopBarOverflowAction("التحديثات المشاهَدة", Icons.Rounded.Visibility) {
+                TopBarOverflowAction(stringResource(id = R.string.status_privacy), Icons.Rounded.Security, onClick = onOpenPrivacySecurity),
+                TopBarOverflowAction(stringResource(id = R.string.status_viewed), Icons.Rounded.Visibility) {
                     selectedUpdatesFilter = UpdatesFilter.VIEWED
                 },
-                TopBarOverflowAction("التحديثات المكتومة", Icons.AutoMirrored.Rounded.VolumeOff) {
+                TopBarOverflowAction(stringResource(id = R.string.status_muted), Icons.AutoMirrored.Rounded.VolumeOff) {
                     selectedUpdatesFilter = UpdatesFilter.MUTED
                     showMutedSection = true
                 },
-                TopBarOverflowAction("أرشيف الحالات", Icons.Rounded.Archive, onClick = onOpenArchive),
+                TopBarOverflowAction(stringResource(id = R.string.status_archive), Icons.Rounded.Archive, onClick = onOpenArchive),
             ),
         )
+
+        if (permissionNotice) {
+            Surface(
+                color = tokens.surfaceGrouped,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .widthIn(max = WesalDimens.MaxContentWidth)
+                    .fillMaxWidth()
+                    .padding(horizontal = WesalDimens.ScreenHorizontal, vertical = 4.dp)
+                    .testTag("status_permission_notice_banner"),
+            ) {
+                Text(
+                    text = stringResource(id = R.string.status_permission_notice),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.inkSecondary,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            }
+        }
 
         LazyRow(
             modifier = Modifier
@@ -186,7 +206,7 @@ fun StatusTabScreen(
             items(UpdatesFilter.entries, key = { it.name }) { filter ->
                 val selected = selectedUpdatesFilter == filter
                 WesalFilterPill(
-                    label = filter.label,
+                    label = stringResource(id = filter.labelResId),
                     selected = selected,
                     onClick = {
                         selectedUpdatesFilter = filter
@@ -214,7 +234,7 @@ fun StatusTabScreen(
                     ) {
                         EmptyStatePanel(
                             icon = Icons.Rounded.CameraAlt,
-                            title = "تعذر تحميل التحديثات",
+                            title = stringResource(id = R.string.status_load_failed),
                             subtitle = state.message,
                             isError = true,
                         )

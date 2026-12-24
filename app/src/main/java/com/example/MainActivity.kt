@@ -704,6 +704,21 @@ private fun AppAuthGate(
                 val authRepo = readyPair?.second
                 val effectiveProfile = state.effectiveProfile
 
+                val isPreparingAccount = (firestoreDb == null || authRepo == null) ||
+                    (effectiveProfile == null && state.isSyncingProfile)
+                var startupTimedOut by remember(uid, repoRetryNonce, state.isSyncingProfile) {
+                    mutableStateOf(false)
+                }
+                LaunchedEffect(uid, repoRetryNonce, isPreparingAccount) {
+                    if (isPreparingAccount) {
+                        startupTimedOut = false
+                        kotlinx.coroutines.delay(15_000L)
+                        startupTimedOut = true
+                    } else {
+                        startupTimedOut = false
+                    }
+                }
+
                 when {
                     repoError != null -> {
                         AuroraGlassBackground {
@@ -748,7 +763,7 @@ private fun AppAuthGate(
                         }
                     }
 
-                    firestoreDb == null || authRepo == null -> {
+                    isPreparingAccount && !startupTimedOut -> {
                         val tokens = WesalThemeTokens.colors
                         AuroraGlassBackground {
                             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -767,26 +782,13 @@ private fun AppAuthGate(
                         }
                     }
 
-                    effectiveProfile == null && state.isSyncingProfile -> {
-                        val tokens = WesalThemeTokens.colors
-                        AuroraGlassBackground {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(WesalDimens.GroupGap),
-                                ) {
-                                    WesalLottieLoadingIndicator(size = 80.dp)
-                                    Text(
-                                        text = "جارٍ تجهيز حسابك على وصال…",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = tokens.inkSecondary,
-                                    )
-                                }
+                    effectiveProfile == null -> {
+                        val fallbackMessage = state.syncError
+                            ?: if (startupTimedOut) {
+                                "استغرق تجهيز الحساب وقتاً أطول من المعتاد. تحقق من الاتصال بالإنترنت ثم أعد المحاولة."
+                            } else {
+                                "تعذر تحميل بيانات الحساب حالياً، يرجى إعادة المحاولة."
                             }
-                        }
-                    }
-
-                    effectiveProfile == null && state.syncError != null -> {
                         AuroraGlassBackground {
                             Box(
                                 modifier = Modifier
@@ -801,20 +803,25 @@ private fun AppAuthGate(
                                     EmptyStatePanel(
                                         icon = Icons.Rounded.CloudOff,
                                         title = "تعذر تحميل ملفك الشخصي",
-                                        subtitle = state.syncError.orEmpty(),
+                                        subtitle = fallbackMessage,
                                         isError = true,
                                     )
                                     WesalPrimaryButton(
                                         text = "إعادة المحاولة",
                                         onClick = {
-                                            scope.launch {
-                                                runCatching { authManager.retryProfileLink() }
-                                                    .onFailure { WesalActivityLifecycleLogger.logCompositionError("retry_profile_link", it) }
+                                            startupTimedOut = false
+                                            if (firestoreDb == null || authRepo == null) {
+                                                repoRetryNonce++
+                                            } else {
+                                                scope.launch {
+                                                    runCatching { authManager.retryProfileLink() }
+                                                        .onFailure { WesalActivityLifecycleLogger.logCompositionError("retry_profile_link", it) }
+                                                }
                                             }
                                         },
                                     )
                                     WesalSecondaryButton(
-                                        text = "تسجيل الخروج",
+                                        text = stringResource(id = R.string.sign_out),
                                         onClick = {
                                             scope.launch {
                                                 runCatching {
@@ -830,14 +837,6 @@ private fun AppAuthGate(
                                         },
                                     )
                                 }
-                            }
-                        }
-                    }
-
-                    effectiveProfile == null -> {
-                        AuroraGlassBackground {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                WesalLottieLoadingIndicator(size = 80.dp)
                             }
                         }
                     }

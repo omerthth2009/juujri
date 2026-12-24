@@ -23,7 +23,28 @@ object AppLocaleHelper {
     }
 
     fun readPersistedLanguage(context: Context): AppLanguage =
-        readPersistedLanguageOrNull(context) ?: AppLanguage.ARABIC
+        readPersistedLanguageOrNull(context) ?: AppLanguage.ENGLISH
+
+    fun currentLocale(context: Context? = null): Locale {
+        val tag = if (context != null) {
+            readPersistedLanguage(context).tag
+        } else {
+            Locale.getDefault().language.lowercase().let { if (it == "ar") "ar" else "en" }
+        }
+        return Locale.forLanguageTag(tag)
+    }
+
+    fun localizedContext(
+        context: Context,
+        language: AppLanguage = readPersistedLanguage(context),
+    ): Context {
+        val locale = Locale.forLanguageTag(language.tag)
+        val config = Configuration(context.resources.configuration).apply {
+            setLocale(locale)
+            setLayoutDirection(locale)
+        }
+        return runCatching { context.createConfigurationContext(config) }.getOrDefault(context)
+    }
 
     fun persistLanguageSync(context: Context, language: AppLanguage) {
         runCatching {
@@ -47,7 +68,7 @@ object AppLocaleHelper {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             return null
         }
-        val lang = readPersistedLanguageOrNull(base) ?: return null
+        val lang = readPersistedLanguage(base)
         val locale = Locale.forLanguageTag(lang.tag)
         Locale.setDefault(locale)
         return Configuration().apply {

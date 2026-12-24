@@ -225,6 +225,9 @@ class AuthenticationManagerTest {
         var preparedSignOutUids = mutableListOf<String>()
         var currentActorUid: String? = null
         var nextLinkFailure: Throwable? = null
+        var linkDelayMs: Long = 0L
+        var registerSessionDelayMs: Long = 0L
+        var fcmDelayMs: Long = 0L
 
         private fun profileFlow(uid: String): MutableStateFlow<PrivateUser?> =
             profilesByUid.getOrPut(uid) { MutableStateFlow(null) }
@@ -232,6 +235,7 @@ class AuthenticationManagerTest {
         override fun observePrivateProfile(uid: String): Flow<PrivateUser?> = profileFlow(uid)
 
         override suspend fun linkGoogleAccountToProfile(account: AuthenticatedAccount): Result<Unit> {
+            if (linkDelayMs > 0L) kotlinx.coroutines.delay(linkDelayMs)
             nextLinkFailure?.let {
                 nextLinkFailure = null
                 return Result.failure(it)
@@ -299,11 +303,13 @@ class AuthenticationManagerTest {
         }
 
         override suspend fun registerDeviceSession(sessionId: String): Result<Unit> {
+            if (registerSessionDelayMs > 0L) kotlinx.coroutines.delay(registerSessionDelayMs)
             registeredSessions.add(sessionId)
             return Result.success(Unit)
         }
 
         override suspend fun syncFcmToken(expectedUid: String?) {
+            if (fcmDelayMs > 0L) kotlinx.coroutines.delay(fcmDelayMs)
             fcmSyncCount++
         }
 
@@ -358,6 +364,11 @@ class AuthenticationManagerTest {
             val uid = (outcome as GoogleSignInOutcome.Success).account.uid
             assertEquals("uid_google_tok_1", uid)
             assertEquals(listOf(uid), profileGateway.linkedAccounts)
+            withTimeout(2_000L) {
+                while (profileGateway.registeredSessions.size < 1 || profileGateway.fcmSyncCount < 1) {
+                    kotlinx.coroutines.delay(15L)
+                }
+            }
             assertEquals(1, profileGateway.registeredSessions.size)
             assertEquals(1, profileGateway.fcmSyncCount)
 
@@ -890,6 +901,118 @@ class AuthenticationManagerTest {
                     it.syncError?.contains("firestore.rules") == true
             } as AuthSessionState.Authenticated
             assertEquals(formatted, authedErrorState.syncError)
+        } finally {
+            scope.coroutineContext[Job]?.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun `profile link marks account linked immediately without blocking on slow session and FCM sync`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val sessionStore = DataStoreSessionStore(createDataStore("auth_nonblocking_post_link", scope))
+            val authGateway = FakeAuthBackendGateway()
+            val credSource = FakeGoogleCredentialSource().apply {
+                nextInteractiveResult = GoogleCredentialResult.Token("fast_link")
+            }
+            val profileGateway = FakeFirestoreProfileGateway().apply {
+                registerSessionDelayMs = 1_500L
+                fcmDelayMs = 1_500L
+            }
+            val manager = AuthenticationManager(
+                authGateway = authGateway,
+                credentialSource = credSource,
+                profileGateway = profileGateway,
+                sessionStore = sessionStore,
+                ioDispatcher = Dispatchers.IO,
+                managerScope = scope,
+            )
+            awaitState(manager) { it is AuthSessionState.SignedOut }
+
+            val startMs = System.currentTimeMillis()
+            val outcome = manager.performInteractiveSignIn(null, "web-client-id")
+            val elapsedMs = System.currentTimeMillis() - startMs
+
+            assertTrue(outcome is GoogleSignInOutcome.Success)
+            assertTrue("Expected non-blocking sign-in (<1000ms), took ${elapsedMs}ms", elapsedMs < 1_000L)
+            val linkedState = awaitState(manager) {
+                it is AuthSessionState.Authenticated && it.isProfileLinked && !it.isSyncingProfile
+            } as AuthSessionState.Authenticated
+            assertTrue(linkedState.isProfileLinked)
+        } finally {
+            scope.coroutineContext[Job]?.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun `hung profile link times out and surfaces recoverable error state`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val sessionStore = DataStoreSessionStore(createDataStore("auth_link_timeout", scope))
+            val authGateway = FakeAuthBackendGateway()
+            val credSource = FakeGoogleCredentialSource().apply {
+                nextInteractiveResult = GoogleCredentialResult.Token("slow_timeout")
+            }
+            val profileGateway = FakeFirestoreProfileGateway().apply {
+                linkDelayMs = 5_000L
+            }
+            val manager = AuthenticationManager(
+                authGateway = authGateway,
+                credentialSource = credSource,
+                profileGateway = profileGateway,
+                sessionStore = sessionStore,
+                ioDispatcher = Dispatchers.IO,
+                managerScope = scope,
+                profileLinkTimeoutMs = 200L,
+            )
+            awaitState(manager) { it is AuthSessionState.SignedOut }
+            assertTrue(manager.performInteractiveSignIn(null, "web-client-id") is GoogleSignInOutcome.Success)
+
+            val timedOutState = awaitState(manager) {
+                it is AuthSessionState.Authenticated &&
+                    !it.isSyncingProfile &&
+                    !it.isProfileLinked &&
+                    !it.syncError.isNullOrBlank()
+            } as AuthSessionState.Authenticated
+            assertTrue(timedOutState.syncError.orEmpty().contains("انتهت") || timedOutState.syncError.orEmpty().contains("طويلاً"))
+        } finally {
+            scope.coroutineContext[Job]?.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun `account switch deduplicates linkGoogleAccountToProfile for same session epoch`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val sessionStore = DataStoreSessionStore(createDataStore("auth_dedupe_switch", scope))
+            val authGateway = FakeAuthBackendGateway()
+            val credSource = FakeGoogleCredentialSource().apply {
+                nextInteractiveResult = GoogleCredentialResult.Token("user_a")
+            }
+            val profileGateway = FakeFirestoreProfileGateway()
+            val manager = AuthenticationManager(
+                authGateway = authGateway,
+                credentialSource = credSource,
+                profileGateway = profileGateway,
+                sessionStore = sessionStore,
+                ioDispatcher = Dispatchers.IO,
+                managerScope = scope,
+            )
+            awaitState(manager) { it is AuthSessionState.SignedOut }
+            assertTrue(manager.performInteractiveSignIn(null, "web-client-id") is GoogleSignInOutcome.Success)
+            awaitState(manager) { it is AuthSessionState.Authenticated && it.isProfileLinked }
+
+            credSource.nextInteractiveResult = GoogleCredentialResult.Token("user_b")
+            assertTrue(manager.performInteractiveSignIn(null, "web-client-id") is GoogleSignInOutcome.Success)
+            awaitState(manager) {
+                it is AuthSessionState.Authenticated &&
+                    it.account.uid == "uid_google_user_b" &&
+                    it.isProfileLinked
+            }
+            kotlinx.coroutines.delay(150L)
+
+            val userBLinks = profileGateway.linkedAccounts.count { it == "uid_google_user_b" }
+            assertEquals("Expected single profile link for user_b switch, got $userBLinks", 1, userBLinks)
         } finally {
             scope.coroutineContext[Job]?.cancelAndJoin()
         }

@@ -112,6 +112,9 @@ import com.example.ui.theme.WallpaperPreset
 import com.example.ui.theme.WesalDimens
 import com.example.ui.theme.WesalMotion
 import com.example.ui.theme.WesalThemeTokens
+import android.content.Context
+import com.example.R
+import com.example.core.i18n.AppLocaleHelper
 import com.google.firebase.Timestamp
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -1204,25 +1207,36 @@ fun GlassSkeletonList(
 }
 
 private object WesalDateFormatters {
-    private val arabicLocale = Locale.forLanguageTag("ar")
-    private val timeShortTl = ThreadLocal.withInitial { SimpleDateFormat("hh:mm a", arabicLocale) }
-    private val dayMonthTl = ThreadLocal.withInitial { SimpleDateFormat("dd/MM", arabicLocale) }
-    private val dateMonthTl = ThreadLocal.withInitial { SimpleDateFormat("d MMMM", arabicLocale) }
-    private val dateMonthYearTl = ThreadLocal.withInitial { SimpleDateFormat("d MMMM yyyy", arabicLocale) }
+    private class LocaleFormatBundle(val localeTag: String) {
+        val locale: Locale = Locale.forLanguageTag(localeTag)
+        val timeShort = SimpleDateFormat("hh:mm a", locale)
+        val dayMonth = SimpleDateFormat("dd/MM", locale)
+        val dateMonth = SimpleDateFormat("d MMMM", locale)
+        val dateMonthYear = SimpleDateFormat("d MMMM yyyy", locale)
+    }
+
+    private val bundleTl = ThreadLocal<LocaleFormatBundle>()
     private val calNowTl = ThreadLocal.withInitial { Calendar.getInstance() }
     private val calMsgTl = ThreadLocal.withInitial { Calendar.getInstance() }
 
-    fun formatTimeShort(date: java.util.Date): String =
-        timeShortTl.get()?.format(date) ?: ""
+    private fun bundle(locale: Locale = Locale.getDefault()): LocaleFormatBundle {
+        val tag = locale.toLanguageTag().ifBlank { "en" }
+        val existing = bundleTl.get()
+        if (existing != null && existing.localeTag == tag) return existing
+        return LocaleFormatBundle(tag).also { bundleTl.set(it) }
+    }
 
-    fun formatDayMonth(date: java.util.Date): String =
-        dayMonthTl.get()?.format(date) ?: ""
+    fun formatTimeShort(date: java.util.Date, locale: Locale = Locale.getDefault()): String =
+        bundle(locale).timeShort.format(date)
 
-    fun formatDateMonth(date: java.util.Date): String =
-        dateMonthTl.get()?.format(date) ?: ""
+    fun formatDayMonth(date: java.util.Date, locale: Locale = Locale.getDefault()): String =
+        bundle(locale).dayMonth.format(date)
 
-    fun formatDateMonthYear(date: java.util.Date): String =
-        dateMonthYearTl.get()?.format(date) ?: ""
+    fun formatDateMonth(date: java.util.Date, locale: Locale = Locale.getDefault()): String =
+        bundle(locale).dateMonth.format(date)
+
+    fun formatDateMonthYear(date: java.util.Date, locale: Locale = Locale.getDefault()): String =
+        bundle(locale).dateMonthYear.format(date)
 
     fun isSameDay(date: java.util.Date): Pair<Boolean, Int> {
         val calNow = calNowTl.get() ?: Calendar.getInstance()
@@ -1235,41 +1249,68 @@ private object WesalDateFormatters {
     }
 }
 
-fun formatTimeShort(timestamp: Timestamp?): String {
+private fun isArabicLocale(locale: Locale): Boolean =
+    locale.language.equals("ar", ignoreCase = true)
+
+fun formatTimeShort(timestamp: Timestamp?, locale: Locale = Locale.getDefault()): String {
     val date = timestamp?.toDate() ?: return ""
-    return WesalDateFormatters.formatTimeShort(date)
+    return WesalDateFormatters.formatTimeShort(date, locale)
 }
 
-fun formatChatListTime(timestamp: Timestamp?): String {
+fun formatChatListTime(timestamp: Timestamp?, locale: Locale = Locale.getDefault()): String {
     val date = timestamp?.toDate() ?: return ""
     val (sameYear, dayDiff) = WesalDateFormatters.isSameDay(date)
     return if (sameYear && dayDiff == 0) {
-        WesalDateFormatters.formatTimeShort(date)
+        WesalDateFormatters.formatTimeShort(date, locale)
     } else {
-        WesalDateFormatters.formatDayMonth(date)
+        WesalDateFormatters.formatDayMonth(date, locale)
     }
 }
 
-fun formatDateSeparator(timestamp: Timestamp?): String {
-    val date = timestamp?.toDate() ?: return "اليوم"
+fun formatDateSeparator(timestamp: Timestamp?, context: Context? = null): String {
+    val localized = context?.let { AppLocaleHelper.localizedContext(it) }
+    val locale = localized?.resources?.configuration?.locales?.get(0) ?: Locale.getDefault()
+    val todayLabel = localized?.getString(R.string.date_today)
+        ?: if (isArabicLocale(locale)) "اليوم" else "Today"
+    val yesterdayLabel = localized?.getString(R.string.date_yesterday)
+        ?: if (isArabicLocale(locale)) "أمس" else "Yesterday"
+    val date = timestamp?.toDate() ?: return todayLabel
     val (sameYear, dayDiff) = WesalDateFormatters.isSameDay(date)
     return when {
-        sameYear && dayDiff == 0 -> "اليوم"
-        sameYear && dayDiff == 1 -> "أمس"
-        sameYear -> WesalDateFormatters.formatDateMonth(date)
-        else -> WesalDateFormatters.formatDateMonthYear(date)
+        sameYear && dayDiff == 0 -> todayLabel
+        sameYear && dayDiff == 1 -> yesterdayLabel
+        sameYear -> WesalDateFormatters.formatDateMonth(date, locale)
+        else -> WesalDateFormatters.formatDateMonthYear(date, locale)
     }
 }
 
-fun formatLastSeen(online: Boolean, lastSeenAt: Timestamp?): String {
-    if (online) return "متصل الآن"
-    val date = lastSeenAt?.toDate() ?: return "متصل عبر وصال"
+fun formatLastSeen(online: Boolean, lastSeenAt: Timestamp?, context: Context? = null): String {
+    val localized = context?.let { AppLocaleHelper.localizedContext(it) }
+    val locale = localized?.resources?.configuration?.locales?.get(0) ?: Locale.getDefault()
+    val ar = isArabicLocale(locale)
+    if (online) {
+        return localized?.getString(R.string.presence_online_now)
+            ?: if (ar) "متصل الآن" else "Online now"
+    }
+    val date = lastSeenAt?.toDate()
+        ?: return localized?.getString(R.string.presence_active_wesal)
+            ?: if (ar) "متصل عبر وصال" else "Active on Wesal"
     val diffMinutes = ((System.currentTimeMillis() - date.time) / 60_000L).coerceAtLeast(0L)
     return when {
-        diffMinutes < 2L -> "آخر ظهور قبل لحظات"
-        diffMinutes < 60L -> "آخر ظهور منذ $diffMinutes د"
-        diffMinutes < 1440L -> "آخر ظهور الساعة ${WesalDateFormatters.formatTimeShort(date)}"
-        else -> "آخر ظهور ${WesalDateFormatters.formatDayMonth(date)}"
+        diffMinutes < 2L -> localized?.getString(R.string.presence_last_seen_moments)
+            ?: if (ar) "آخر ظهور قبل لحظات" else "Last seen moments ago"
+        diffMinutes < 60L -> localized?.getString(R.string.presence_last_seen_minutes, diffMinutes)
+            ?: if (ar) "آخر ظهور منذ $diffMinutes د" else "Last seen $diffMinutes min ago"
+        diffMinutes < 1440L -> {
+            val formatted = WesalDateFormatters.formatTimeShort(date, locale)
+            localized?.getString(R.string.presence_last_seen_time, formatted)
+                ?: if (ar) "آخر ظهور الساعة $formatted" else "Last seen at $formatted"
+        }
+        else -> {
+            val formatted = WesalDateFormatters.formatDayMonth(date, locale)
+            localized?.getString(R.string.presence_last_seen_date, formatted)
+                ?: if (ar) "آخر ظهور $formatted" else "Last seen $formatted"
+        }
     }
 }
 

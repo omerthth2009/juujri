@@ -343,23 +343,22 @@ class Batch3RemediationRegressionTest {
 
     @Test
     fun c10_storyPrivacyEveryone_reflectsContactsAndMatchesAudienceUids() {
-        assertEquals("كل جهاتي", StoryPrivacy.EVERYONE.labelAr)
-        assertTrue(StoryPrivacy.EVERYONE.descriptionAr.contains("جهات اتصالك"))
-        assertTrue(StoryPrivacy.EVERYONE.descriptionAr.contains("200"))
+        assertEquals("الجميع", StoryPrivacy.EVERYONE.labelAr)
+        assertTrue(StoryPrivacy.EVERYONE.descriptionAr.contains("المحظورين"))
 
-        val everyoneWithAudience = StatusItem(
+        val everyoneWithExcluded = StatusItem(
             id = "s1",
             authorId = "author",
             privacyMode = StoryPrivacy.EVERYONE.name,
             audienceUids = listOf("author", "contact_a"),
-            excludedViewerIds = listOf("contact_a"), // ignored for EVERYONE, matching computeAudienceUids
+            excludedViewerIds = listOf("blocked_a"),
             active = true,
             archived = false,
         )
-        assertTrue(everyoneWithAudience.isVisibleTo("author", emptySet()))
-        assertTrue(everyoneWithAudience.isVisibleTo("contact_a", emptySet()))
-        assertFalse(everyoneWithAudience.isVisibleTo("stranger", emptySet()))
-        assertFalse(everyoneWithAudience.isVisibleTo("late_added_contact", setOf("author")))
+        assertTrue(everyoneWithExcluded.isVisibleTo("author", emptySet()))
+        assertTrue(everyoneWithExcluded.isVisibleTo("contact_a", emptySet()))
+        assertTrue(everyoneWithExcluded.isVisibleTo("stranger", emptySet()))
+        assertFalse(everyoneWithExcluded.isVisibleTo("blocked_a", setOf("author")))
 
         val everyoneLegacyEmptyAudience = StatusItem(
             id = "s2",
@@ -370,7 +369,7 @@ class Batch3RemediationRegressionTest {
             archived = false,
         )
         assertTrue(everyoneLegacyEmptyAudience.isVisibleTo("contact_b", setOf("author")))
-        assertFalse(everyoneLegacyEmptyAudience.isVisibleTo("stranger", emptySet()))
+        assertTrue(everyoneLegacyEmptyAudience.isVisibleTo("stranger", emptySet()))
 
         val contactsWithAudience = StatusItem(
             id = "s3",

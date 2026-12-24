@@ -69,9 +69,15 @@ class WesalDomainModelsTest {
         assertFalse(base.copy(active = false).isVisibleTo("viewer1", setOf("author1")))
         assertFalse(base.copy(archived = true).isVisibleTo("viewer1", setOf("author1")))
 
-        // EVERYONE (strictly scoped to author's contacts or explicit audienceUids)
-        assertFalse(base.copy(privacyMode = StoryPrivacy.EVERYONE.name).isVisibleTo("stranger", emptySet()))
+        // EVERYONE (visible to any signed-in viewer except excludedViewerIds)
+        assertTrue(base.copy(privacyMode = StoryPrivacy.EVERYONE.name).isVisibleTo("stranger", emptySet()))
         assertTrue(base.copy(privacyMode = StoryPrivacy.EVERYONE.name).isVisibleTo("friend1", setOf("author1")))
+        assertFalse(
+            base.copy(
+                privacyMode = StoryPrivacy.EVERYONE.name,
+                excludedViewerIds = listOf("blocked_user"),
+            ).isVisibleTo("blocked_user", setOf("author1"))
+        )
 
         // CONTACTS
         val contactsOnly = base.copy(privacyMode = StoryPrivacy.CONTACTS.name)
